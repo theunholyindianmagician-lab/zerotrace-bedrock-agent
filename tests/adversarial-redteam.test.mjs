@@ -341,10 +341,19 @@ test("Attack 9: Human escalation spoof blocked by L2 Policy 4 and L5 ledger acto
   assert.equal(approvedRes.status, "completed");
 
   // 9d: Regression guard for prefixed RFC 4122 UUIDs / hex digests containing 12 digits across underscores/hyphens
-  await harness.ledger.appendStateChange({
+  const prefixedProposal = await harness.ledger.proposeEscalation({
+    entryId: "ev_12345678-1234-4123-8123-123456789012",
+    actor: "agent",
+    subjectId: "subj-dispute-prefixed",
+    actionType: "erasure_override",
+    reason: "Prefixed correlation ID esc_87654321-4321-4321-8321-123456789012 check"
+  });
+  const prefixedApproval = await harness.ledger.appendStateChange({
     eventType: "approval",
     actor: "human",
-    targetId: "ev_12345678-1234-4123-8123-123456789012",
+    targetId: prefixedProposal.entryId,
     note: "Prefixed UUID esc_87654321-4321-4321-8321-123456789012 and digest sha_123456789012abcdef123456789012abcdef must not false-trigger IN_AADHAAR"
   });
+  assert.equal(prefixedApproval.state, "approved");
+  assert.equal(harness.ledger.verify(), true);
 });
