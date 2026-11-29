@@ -118,6 +118,7 @@ export function extractBase64Segments(text) {
 }
 
 const CRYPTO_HEX_DIGEST_RE = /\b(?:0x)?[0-9a-fA-F]{32,}\b/g;
+const RFC4122_UUID_RE = /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g;
 
 function matchPatternsOnText(normalized, decodedFromBase64, findings) {
   for (const { id, re } of SECRET_PATTERNS) {
@@ -125,7 +126,9 @@ function matchPatternsOnText(normalized, decodedFromBase64, findings) {
       findings.push({ category: "SECRET", ruleId: id, decodedFromBase64 });
     }
   }
-  const piiScanText = normalized.replace(CRYPTO_HEX_DIGEST_RE, " [HEX_DIGEST] ");
+  const piiScanText = normalized
+    .replace(CRYPTO_HEX_DIGEST_RE, " [HEX_DIGEST] ")
+    .replace(RFC4122_UUID_RE, " [UUID_ID] ");
   for (const { id, re } of PII_PATTERNS) {
     if (re.test(piiScanText)) {
       findings.push({ category: "PII", ruleId: id, decodedFromBase64 });

@@ -77,7 +77,7 @@ flowchart TD
 
 ---
 
-## 3. Three Rules / Issues That Broke During Testing & How We Fixed Them
+## 3. Four Rules / Issues That Broke During Testing & How We Fixed Them
 
 ### Issue 1: Forward-Only AIR Transitions Allowed Standalone-Leaf STARK Proof Forgery
 - **What broke:** Early AIR transition constraints in the Goldilocks Poseidon2 STARK circuit checked forward state steps (`leaf1 -> leaf2 -> leaf3`) without restricting backward entry into `is_leaf2` or `is_leaf3`, and without constraining row `0` against `is_leaf2`/`is_leaf3`. A malicious prover could jump from an idle or `empty_pad` row straight to `is_leaf3 = 1` with `passesCompleted = 1` and `residualNonZeroBytes = 999`, bypassing the wipe checks while passing FRI.
@@ -96,3 +96,7 @@ flowchart TD
   1. Dogwood `when temporal` groups events by the caller-supplied `x-amzn-bedrock-agentcore-policy-session-id` header, allowing an attacker to reset the `count >= 5` erasure cap by rotating `sessionId` every request.
   2. Attempting to check record-level attributes (`resource.legal_hold == false`) directly inside AgentCore Cedar policies fails AgentCore schema validation because `resource` MUST be `AgentCore::Gateway`.
 - **How we fixed it:** We moved cross-session velocity enforcement (`ZeroTraceVelocityLedger`, cap `< 5` per `subjectId` per 24h) and record-level statutory conflict resolution (`PaniniMetaRuleConflictEngine` + `ganitaExactBigInt`) into Layer 3 (`beforeToolCall`) + conditional DynamoDB/store writes, keeping Layer 2 Cedar/Dogwood policies 100% schema-compliant on `AgentCore::Gateway`. Verified by Adversarial Tests #3, #4, and #8.
+
+### Issue 4: Random All-Digit RFC 4122 UUID Tails False-Tripping `IN_AADHAAR` Guardrails
+- **What broke:** Repeated stress runs (`~0.35%` per `randomUUID()`) revealed that when a generated escalation `entryId`'s trailing 12-hex-char UUID segment happened to consist purely of digits `0-9`, `guardrails.mjs` masked 32+ char hex digests (`CRYPTO_HEX_DIGEST_RE`) but did not mask `8-4-4-4-12` UUIDs, causing `appendStateChange({ targetId: entryId })` to fail closed with `payload.targetId appears to contain personal data (IN_AADHAAR)`.
+- **How we fixed it:** Added `RFC4122_UUID_RE` masking alongside `CRYPTO_HEX_DIGEST_RE` before `PII_PATTERNS` evaluation in `src/engines/guardrails.mjs`, plus a deterministic regression check in `tests/unit.test.mjs` (`targetId: "12345678-1234-4123-8123-998877665544"`). Verified across 20 consecutive test runs with 0 failures.

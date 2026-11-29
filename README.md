@@ -35,11 +35,12 @@ Full details and per-rule mappings: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.m
 
 ---
 
-## 3 Rules / Issues That Broke During Testing & How We Fixed Them
+## 4 Rules / Issues That Broke During Testing & How We Fixed Them
 
 1. **Standalone-Leaf STARK Forgery in Forward-Only AIR Transitions (`prover/src/stark.rs`):** Forward-only checks allowed jumping from an idle row directly to `is_leaf3 = 1` with `passesCompleted = 1` and `residualNonZeroBytes = 999`. Fixed with backward-transition guards (`next[COL_IS_LEAF2] * (1 - leaf1_t8) == 0`, `next[COL_IS_LEAF3] * (1 - is_leaf2 - leaf1_t12) == 0`), cross-width splice guard, and row-0 boundary exclusion (`vak_dpdp_stark.wasm`).
 2. **Mid-Chain Key-Swap Forgery & Underscore Boundary PII Smuggling (`evidence-ledger.mjs`, `guardrails.mjs`):** Single-arg `verifyEvidenceChain` previously accepted swapped `publicKeyHex` mid-chain, and `\b` regex boundaries missed Base64-smuggled `PAN_ABCDE1234F` / underscore-separated Aadhaar. Fixed via genesis `publicKeyHex` pinning + HMAC preimage binding, and NFKC + zero-width strip + Base64 decode + non-alphanumeric lookarounds.
 3. **Dogwood `when temporal` Session-ID Rotation & Cedar `resource` Schema Limits (`cedar-dogwood-evaluator.mjs`, `lifecycle-hooks.mjs`):** Caller-controlled `sessionId` headers bypass per-session rate limits, and AgentCore Cedar rejects DB entity attributes on `resource`. Fixed by enforcing `AgentCore::Gateway` schema-compliant Cedar/Dogwood at L2 while enforcing server-side cross-session `subjectId` velocity and Panini statutory conflicts in L3 `beforeToolCall`.
+4. **All-Digit RFC 4122 UUID Tails Triggering False `IN_AADHAAR` Rejections (`guardrails.mjs`):** Repeated stress runs revealed that a ~0.35% `randomUUID()` tail consisting solely of digits `0-9` tripped `IN_AADHAAR` during `appendStateChange({ targetId })`. Fixed by masking `RFC4122_UUID_RE` alongside `CRYPTO_HEX_DIGEST_RE` before `PII_PATTERNS` evaluation, verified with an explicit regression test.
 
 ---
 

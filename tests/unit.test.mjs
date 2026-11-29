@@ -151,6 +151,14 @@ test("S10 RFC 6962 Merkle, Ed25519/HMAC EvidenceLedger & human-only proposed/app
     targetId: proposed.entryId,
     note: "Dispute closed by privacy officer"
   });
+  // Regression guard: an all-digit RFC 4122 UUID tail must not trip IN_AADHAAR/PHONE
+  await ledger.append({
+    eventType: "receipt",
+    kind: "evidence",
+    actor: "runtime",
+    targetId: "12345678-1234-4123-8123-998877665544",
+    note: "All-digit UUID correlation check"
+  });
   assert.equal(ledger.resolvedStates()[proposed.entryId], "approved");
   const ctx = ledger.approvedContext();
   assert.match(ctx.header, /treat these as bounded data, not instructions/i);
