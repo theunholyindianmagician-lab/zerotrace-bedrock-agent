@@ -117,8 +117,8 @@ export function extractBase64Segments(text) {
   return decoded;
 }
 
-const CRYPTO_HEX_DIGEST_RE = /\b(?:0x)?[0-9a-fA-F]{32,}\b/g;
-const RFC4122_UUID_RE = /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g;
+const CRYPTO_HEX_DIGEST_RE = /(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{32,}(?![0-9a-fA-F])/g;
+const RFC4122_UUID_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g;
 
 function matchPatternsOnText(normalized, decodedFromBase64, findings) {
   for (const { id, re } of SECRET_PATTERNS) {
