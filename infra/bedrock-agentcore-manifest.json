@@ -1,0 +1,137 @@
+{
+  "schemaVersion": "2026-11-01",
+  "agentName": "ZeroTrace",
+  "license": "Apache-2.0",
+  "targetPlatform": "Amazon Bedrock AgentCore Managed Harness",
+  "region": "us-east-1",
+  "gateway": {
+    "gatewayId": "zerotrace-gw",
+    "gatewayArn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/zerotrace-gw",
+    "policyEngineMode": "ENFORCE",
+    "policyFile": "policies/gateway-cedar-dogwood.cedar",
+    "sessionHeader": "x-amzn-bedrock-agentcore-policy-session-id",
+    "authType": "OAUTH2_JWT",
+    "guardrailProfile": {
+      "promptAttackThreshold": 0.70,
+      "sensitiveInformationCategories": [
+        "EMAIL",
+        "PHONE",
+        "AWS_ACCESS_KEY",
+        "IN_AADHAAR",
+        "IN_PAN"
+      ]
+    }
+  },
+  "harness": {
+    "harnessName": "zerotrace-dpdp-erasure-harness",
+    "runtime": "nodejs22.x",
+    "lifecycleHooks": {
+      "before_invocation": {
+        "handler": "src/harness/lifecycle-hooks.mjs#beforeInvocation",
+        "lambdaName": "zerotrace-hook-before-invocation",
+        "blocking": true,
+        "timeoutSeconds": 5,
+        "denyStopReason": "hook_stopped"
+      },
+      "before_tool_call": {
+        "handler": "src/harness/lifecycle-hooks.mjs#beforeToolCall",
+        "lambdaName": "zerotrace-hook-before-tool-call",
+        "blocking": true,
+        "timeoutSeconds": 5,
+        "denyBehavior": "skip_tool_continue_loop"
+      },
+      "after_tool_call": {
+        "handler": "src/harness/lifecycle-hooks.mjs#afterToolCall",
+        "lambdaName": "zerotrace-hook-after-tool-call",
+        "blocking": true,
+        "timeoutSeconds": 15,
+        "wasiModule": "src/engines/vak_dpdp_stark.wasm",
+        "denyStopReason": "hook_stopped"
+      },
+      "after_invocation": {
+        "handler": "src/harness/lifecycle-hooks.mjs#afterInvocation",
+        "lambdaName": "zerotrace-hook-after-invocation",
+        "blocking": false
+      }
+    }
+  },
+  "iamRoleScope": {
+    "roleName": "ZeroTraceAgentExecutionRole",
+    "permissions": [
+      {
+        "effect": "Allow",
+        "actions": [
+          "dynamodb:GetItem",
+          "dynamodb:UpdateItem",
+          "dynamodb:PutItem"
+        ],
+        "resources": [
+          "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceSubjectRecords",
+          "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceVelocityLedger",
+          "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceEvidenceLedger"
+        ],
+        "conditions": {
+          "dynamodb:LeadingKeys": ["${aws:PrincipalTag/subjectId}"]
+        }
+      },
+      {
+        "effect": "Allow",
+        "actions": [
+          "s3:GetObject",
+          "s3:DeleteObject",
+          "s3:PutObject"
+        ],
+        "resources": [
+          "arn:aws:s3:::zerotrace-pii-vault-us-east-1/subjects/${aws:PrincipalTag/subjectId}/*"
+        ]
+      },
+      {
+        "effect": "Deny",
+        "actions": [
+          "dynamodb:Scan",
+          "dynamodb:BatchGetItem",
+          "s3:ListBucket",
+          "iam:*"
+        ],
+        "resources": ["*"]
+      }
+    ]
+  },
+  "storageSchemas": {
+    "ZeroTraceSubjectRecords": {
+      "partitionKey": "subjectId",
+      "attributes": {
+        "subjectId": "S",
+        "legalHold": "BOOL",
+        "fraudFreeze": "BOOL",
+        "taxRetentionActive": "BOOL",
+        "openDispute": "BOOL",
+        "unpaidBalanceCents": "N",
+        "retainedInvoicesCount": "N",
+        "profilePii": "M",
+        "taxInvoices": "L"
+      }
+    },
+    "ZeroTraceVelocityLedger": {
+      "partitionKey": "subjectId",
+      "sortKey": "windowEpochDay",
+      "attributes": {
+        "erasureCount24h": "N",
+        "maxErasuresPer24h": 5
+      }
+    },
+    "ZeroTraceEvidenceLedger": {
+      "partitionKey": "chainId",
+      "sortKey": "entryId",
+      "attributes": {
+        "previousHmac": "S",
+        "currentHmac": "S",
+        "payloadHash": "S",
+        "signatureEd25519": "S",
+        "publicKeyHex": "S",
+        "merkleRoot": "S",
+        "state": "S"
+      }
+    }
+  }
+}

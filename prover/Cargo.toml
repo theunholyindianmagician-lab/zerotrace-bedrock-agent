@@ -1,0 +1,21 @@
+[package]
+name = "vak-dpdp-stark-prover"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Offline zero-dependency Goldilocks-64 Poseidon2 FRI/STARK prover and verifier for @vakyantra/dpdp-erasure"
+
+[lib]
+name = "vak_dpdp_stark_prover"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vak-dpdp-stark-prover"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

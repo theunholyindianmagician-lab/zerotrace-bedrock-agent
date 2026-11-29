@@ -1,0 +1,30 @@
+{
+  "name": "zerotrace-bedrock-agent",
+  "version": "1.0.0",
+  "description": "ZeroTrace: Verifiable DPDP/GDPR Data Erasure & Statutory Retention Compliance Agent on Amazon Bedrock AgentCore Managed Harness",
+  "type": "module",
+  "main": "src/index.mjs",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --no-warnings --test tests/unit.test.mjs tests/adversarial-redteam.test.mjs",
+    "test:unit": "node --no-warnings --test tests/unit.test.mjs",
+    "test:redteam": "node --no-warnings --test tests/adversarial-redteam.test.mjs",
+    "test:all": "node --no-warnings --test tests/unit.test.mjs tests/adversarial-redteam.test.mjs",
+    "demo": "node --no-warnings src/cli.mjs"
+  },
+  "keywords": [
+    "amazon-bedrock",
+    "agentcore",
+    "cedar",
+    "dogwood",
+    "dpdp",
+    "gdpr",
+    "erasure",
+    "poseidon2",
+    "stark",
+    "merkle"
+  ]
+}
