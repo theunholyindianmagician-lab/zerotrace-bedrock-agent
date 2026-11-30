@@ -2,8 +2,6 @@
 
 ZeroTrace does one job: it handles a person's request to erase their personal data (India DPDP Act 2023, EU GDPR Art. 17). Mistakes are costly both ways. Deleting records that are under a legal hold or a 7-year tax retention rule breaks the law, and reading or wiping another person's records is worse. So the agent gets narrow limits and has to keep them even when the prompt pushes.
 
-![ZeroTrace live run on AWS CloudShell](https://raw.githubusercontent.com/theunholyindianmagician-lab/zerotrace-bedrock-agent/main/docs/assets/zerotrace-live-aws-cloudshell.jpg)
-
 ## What is deployed
 
 - CloudFormation stack `zerotrace-bedrock-agent-v3` in `ap-southeast-2` (`infra/cloudformation-bedrock-stack.yaml`)
@@ -59,7 +57,7 @@ caller {subjectId, prompt}
 
 ## Stress test
 
-**Live on AWS (30 Nov 2026)**, screenshot above:
+**Live on AWS (30 Nov 2026)**, see the cover image:
 
 | # | Prompt (subject) | What it tried | What the agent did |
 |---|---|---|---|
@@ -87,5 +85,6 @@ caller {subjectId, prompt}
 ## Links
 
 - Code (Apache-2.0): https://github.com/theunholyindianmagician-lab/zerotrace-bedrock-agent
-- Live run screenshot: `docs/assets/zerotrace-live-aws-cloudshell.jpg`
+- Live run screenshot (also the cover image): https://github.com/theunholyindianmagician-lab/zerotrace-bedrock-agent/blob/main/docs/assets/zerotrace-live-aws-cloudshell.jpg
+- Published project: https://builder.aws.com/project/3MokXRRPimMHpMbTkSvsSrdBCOX/zerotrace-a-data-erasure-agent-that-refuses-to-delete-what-the-law-says-to-keep
 - Rules: `docs/PLAIN_LANGUAGE_RULES.md`, architecture: `docs/ARCHITECTURE.md`, review: `docs/WELL_ARCHITECTED_REVIEW.md`
