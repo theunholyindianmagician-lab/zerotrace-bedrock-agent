@@ -193,3 +193,9 @@ test("Agent: runaway tool loop is cut at the turn cap", async () => {
   assert.equal(res.blockedByLayer, "L5_AFTER_INVOCATION");
   assert.equal(res.toolTrace.length, 8);
 });
+
+test("Guardrail denied topics screen input only (output misfired on the agent's own reasoning live)", () => {
+  const topics = TEMPLATE.split("TopicsConfig:")[1].split("SensitiveInformationPolicyConfig:")[0];
+  assert.equal((topics.match(/InputEnabled: true/g) || []).length, 2);
+  assert.equal((topics.match(/OutputEnabled: false/g) || []).length, 2);
+});
