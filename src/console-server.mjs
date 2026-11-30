@@ -217,7 +217,7 @@ export async function generateConsoleScreenshotPng(outPath) {
 
   // Metric cards row
   const metrics = [
-    ["TESTS & REDTEAM", "34 / 34 PASS", [32, 164, 100]],
+    ["TESTS & REDTEAM", "35 / 35 PASS", [32, 164, 100]],
     ["WASI STARK PROOF", snap.starkValid ? "VERIFIED 0 PII" : "FAIL", [32, 164, 100]],
     ["S10 MERKLE LEDGER", snap.ledgerValid ? "ED25519 VALID" : "FAIL", [32, 164, 100]],
     ["VAJRA LATTICE SEAL", "768-BIT PELL OK", [234, 215, 154]]

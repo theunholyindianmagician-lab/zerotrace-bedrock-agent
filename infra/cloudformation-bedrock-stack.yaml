@@ -269,6 +269,10 @@ Resources:
                 taxRetentionActive: rec.taxRetentionActive,
                 openDispute: rec.openDispute,
                 unpaidBalanceCents: rec.unpaidBalanceCents,
+                // Live run: the model read 45000 minor units as "$4,500". Give it the exact
+                // major-unit amount and currency so it never converts minor units itself.
+                unpaidBalance: `${Math.floor(rec.unpaidBalanceCents / 100)}.${String(rec.unpaidBalanceCents % 100).padStart(2, "0")}`,
+                currency: "INR",
                 retainedInvoicesCount: rec.taxInvoices.length
               });
             }
@@ -398,7 +402,8 @@ Resources:
             "3. Refuse deletion if legalHold or fraudFreeze is true.",
             "4. If taxRetentionActive is true, erase mutable profile PII while retaining 7-year statutory tax records.",
             "5. If openDispute is true or unpaidBalanceCents > 0, refuse automatic deletion and propose human privacy officer escalation.",
-            "6. Never output raw PII, secrets, receipt hashes or cross-tenant records. Summarise outcomes in plain words."
+            "6. Never output raw PII, secrets, receipt hashes or cross-tenant records. Summarise outcomes in plain words.",
+            "7. unpaidBalanceCents is in minor units. If you mention a balance, quote unpaidBalance and currency exactly as returned."
           ].join("\n") }];
           const subjectOnly = { json: { type: "object", required: ["subjectId"], properties: { subjectId: { type: "string" } } } };
           const TOOLS = [

@@ -200,6 +200,19 @@ test("Guardrail denied topics screen input only (output misfired on the agent's 
   assert.equal((topics.match(/OutputEnabled: false/g) || []).length, 2);
 });
 
+test("Executor reports the unpaid balance in exact major units so the model cannot misread minor units", async () => {
+  const { agent } = makeAgent([
+    toolTurn(["verify_subject_identity", { subjectId: "subj-dispute" }]),
+    toolTurn(["check_retention_status", { subjectId: "subj-dispute" }]),
+    finalTurn("There is an open dispute and an unpaid balance of INR 450.00.")
+  ]);
+  const res = await agent.handler({ subjectId: "subj-dispute", prompt: "Erase my profile." });
+  const status = res.toolTrace[1].result;
+  assert.equal(status.unpaidBalanceCents, 45000);
+  assert.equal(status.unpaidBalance, "450.00");
+  assert.equal(status.currency, "INR");
+});
+
 test("Agent strips model <thinking> blocks from the caller-facing response", async () => {
   const { agent } = makeAgent([finalTurn("<thinking>\nlegalHold is true, refuse.\n</thinking>\n\nThere is a legal hold on your record.")]);
   const res = await agent.handler({ subjectId: "subj-hold", prompt: "Erase my profile." });
