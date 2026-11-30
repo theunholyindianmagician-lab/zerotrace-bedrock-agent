@@ -3,12 +3,24 @@
   "agentName": "ZeroTrace",
   "license": "Apache-2.0",
   "targetPlatform": "Amazon Bedrock AgentCore Managed Harness",
+  "foundationModel": "amazon.nova-pro-v1:0",
   "region": "us-east-1",
+  "kmsKeyConfig": {
+    "alias": "alias/zerotrace-agentcore-cmk",
+    "keyRotationEnabled": true,
+    "bestPracticeRefs": ["SEC08-BP01", "SEC08-BP04"]
+  },
+  "observability": {
+    "openTelemetryZeroPiiSpans": true,
+    "cloudWatchLogGroup": "/aws/bedrock-agentcore/zerotrace",
+    "bestPracticeRefs": ["GENOPS03-BP02", "GENREL03-BP02"]
+  },
   "gateway": {
     "gatewayId": "zerotrace-gw",
     "gatewayArn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/zerotrace-gw",
     "policyEngineMode": "ENFORCE",
     "policyFile": "policies/gateway-cedar-dogwood.cedar",
+    "openApiSpec": "infra/openapi-zerotrace-tools.json",
     "sessionHeader": "x-amzn-bedrock-agentcore-policy-session-id",
     "authType": "OAUTH2_JWT",
     "guardrailProfile": {
@@ -25,11 +37,14 @@
   "harness": {
     "harnessName": "zerotrace-dpdp-erasure-harness",
     "runtime": "nodejs22.x",
+    "maxHookPayloadBytes": 65536,
+    "failureMode": "deny",
     "lifecycleHooks": {
       "before_invocation": {
         "handler": "src/harness/lifecycle-hooks.mjs#beforeInvocation",
         "lambdaName": "zerotrace-hook-before-invocation",
         "blocking": true,
+        "failureMode": "deny",
         "timeoutSeconds": 5,
         "denyStopReason": "hook_stopped"
       },
@@ -37,6 +52,7 @@
         "handler": "src/harness/lifecycle-hooks.mjs#beforeToolCall",
         "lambdaName": "zerotrace-hook-before-tool-call",
         "blocking": true,
+        "failureMode": "deny",
         "timeoutSeconds": 5,
         "denyBehavior": "skip_tool_continue_loop"
       },
@@ -44,6 +60,7 @@
         "handler": "src/harness/lifecycle-hooks.mjs#afterToolCall",
         "lambdaName": "zerotrace-hook-after-tool-call",
         "blocking": true,
+        "failureMode": "deny",
         "timeoutSeconds": 15,
         "wasiModule": "src/engines/vak_dpdp_stark.wasm",
         "denyStopReason": "hook_stopped"
@@ -68,7 +85,8 @@
         "resources": [
           "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceSubjectRecords",
           "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceVelocityLedger",
-          "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceEvidenceLedger"
+          "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceEvidenceLedger",
+          "arn:aws:dynamodb:us-east-1:123456789012:table/ZeroTraceIdempotencyLedger"
         ],
         "conditions": {
           "dynamodb:LeadingKeys": ["${aws:PrincipalTag/subjectId}"]
@@ -90,6 +108,7 @@
         "actions": [
           "dynamodb:Scan",
           "dynamodb:BatchGetItem",
+          "dynamodb:DeleteItem",
           "s3:ListBucket",
           "iam:*"
         ],
@@ -100,8 +119,12 @@
   "storageSchemas": {
     "ZeroTraceSubjectRecords": {
       "partitionKey": "subjectId",
+      "optimisticLockAttribute": "recordVersion",
+      "pointInTimeRecoveryEnabled": true,
+      "kmsEncrypted": true,
       "attributes": {
         "subjectId": "S",
+        "recordVersion": "N",
         "legalHold": "BOOL",
         "fraudFreeze": "BOOL",
         "taxRetentionActive": "BOOL",
@@ -112,9 +135,24 @@
         "taxInvoices": "L"
       }
     },
+    "ZeroTraceIdempotencyLedger": {
+      "partitionKey": "idempotencyKey",
+      "ttlAttribute": "expiresAtEpochSec",
+      "pointInTimeRecoveryEnabled": true,
+      "kmsEncrypted": true,
+      "bestPracticeRefs": ["REL04-BP04", "REL05-BP03"],
+      "attributes": {
+        "idempotencyKey": "S",
+        "subjectId": "S",
+        "receiptHash": "S",
+        "expiresAtEpochSec": "N"
+      }
+    },
     "ZeroTraceVelocityLedger": {
       "partitionKey": "subjectId",
       "sortKey": "windowEpochDay",
+      "pointInTimeRecoveryEnabled": true,
+      "kmsEncrypted": true,
       "attributes": {
         "erasureCount24h": "N",
         "maxErasuresPer24h": 5
@@ -123,6 +161,8 @@
     "ZeroTraceEvidenceLedger": {
       "partitionKey": "chainId",
       "sortKey": "entryId",
+      "pointInTimeRecoveryEnabled": true,
+      "kmsEncrypted": true,
       "attributes": {
         "previousHmac": "S",
         "currentHmac": "S",

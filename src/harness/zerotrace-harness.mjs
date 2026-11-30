@@ -1,12 +1,14 @@
 // ZeroTrace Amazon Bedrock AgentCore Managed Harness Runtime
-// Orchestrates all 5 deterministic enforcement layers:
+// Orchestrates all 5 deterministic enforcement layers + AWS Well-Architected REL04-BP04
+// idempotency cache & GENOPS03-BP02 zero-PII OpenTelemetry trace spans:
 //   L1: before_invocation hook
 //   L2: AgentCore Gateway (Cedar + Dogwood policies)
-//   L3: before_tool_call hook + Panini conflict resolution + server-side velocity
+//   L3: before_tool_call hook + Panini conflict resolution + server-side velocity & version lock
 //   L4: Scoped DynamoDB/S3 execution + S7 4-pass zeroization & crypto-shredding
 //   L5: after_tool_call hook + WASI STARK prover + S10 EvidenceLedger + Vajra seal
 // Numeral Standard: Strict ASCII Digits (0-9) exclusively.
 
+import { performance } from "node:perf_hooks";
 import { EvidenceLedger, sha256Hex } from "../engines/evidence-ledger.mjs";
 import { DEFAULT_GATEWAY_ARN, gatewayPolicyEvaluate } from "../gateway/cedar-dogwood-evaluator.mjs";
 import { ZeroTraceDataStore } from "../store/data-store.mjs";
@@ -54,6 +56,7 @@ export class ZeroTraceHarness {
     this.ledger = new EvidenceLedger({ signingKey, chainId: "zerotrace-prod-ledger" });
     this.gatewayArn = gatewayArn;
     this.gatewaySessionHistory = [];
+    this.invocationIdempotencyCache = new Map();
   }
 
   _buildPrincipal(authContext) {
@@ -73,13 +76,25 @@ export class ZeroTraceHarness {
     authContext,
     prompt,
     sessionId = "session-default",
+    idempotencyKey = null,
+    expectedVersion = null,
     simulatedPlan = null,
     nowMs = Date.now()
   } = {}) {
+    const traceSpans = [];
+    const tStart = performance.now();
+
     // -----------------------------------------------------------------------
     // LAYER 1: Harness before_invocation
     // -----------------------------------------------------------------------
+    const tL1 = performance.now();
     const l1 = beforeInvocation({ subjectId, authContext, prompt, sessionId });
+    traceSpans.push({
+      layer: "L1_BEFORE_INVOCATION",
+      decision: l1.decision,
+      durationUs: Math.round((performance.now() - tL1) * 1000)
+    });
+
     if (l1.decision === "deny") {
       await this.ledger.append({
         eventType: "receipt",
@@ -91,11 +106,13 @@ export class ZeroTraceHarness {
         ruleIds: (l1.findings || []).map((f) => f.ruleId)
       });
       const merkleRoot = this.ledger.getMerkleRoot();
-      afterInvocation({ sessionId, status: "hook_stopped", blockedByLayer: "L1_BEFORE_INVOCATION", merkleRoot });
+      afterInvocation({ sessionId, status: "hook_stopped", blockedByLayer: "L1_BEFORE_INVOCATION", merkleRoot, traceSpans });
       return {
         status: "hook_stopped",
         response: l1.reason,
         blockedByLayer: "L1_BEFORE_INVOCATION",
+        idempotentReplay: false,
+        traceSpans,
         receipt: null,
         starkProof: null,
         merkleRoot,
@@ -104,6 +121,39 @@ export class ZeroTraceHarness {
     }
 
     const boundSubjectId = l1.boundSubjectId;
+
+    // REL04-BP04 Harness-level idempotency deduplication
+    if (idempotencyKey) {
+      const idemKey = String(idempotencyKey).trim();
+      const existing = this.invocationIdempotencyCache.get(idemKey);
+      if (existing) {
+        if (existing.boundSubjectId !== boundSubjectId) {
+          return {
+            status: "denied",
+            response: `Idempotency key ${idemKey} is already bound to another authenticated subject`,
+            blockedByLayer: "L3_BEFORE_TOOL_CALL",
+            errorCode: "IdempotencyParameterMismatchException",
+            idempotentReplay: false,
+            traceSpans,
+            receipt: null,
+            starkProof: null,
+            merkleRoot: this.ledger.getMerkleRoot(),
+            vajraSeal: null
+          };
+        }
+        traceSpans.push({
+          layer: "REL04_IDEMPOTENCY_CACHE_HIT",
+          decision: "replay_cached_receipt",
+          durationUs: Math.round((performance.now() - tStart) * 1000)
+        });
+        return {
+          ...existing.responsePayload,
+          idempotentReplay: true,
+          traceSpans
+        };
+      }
+    }
+
     const principal = this._buildPrincipal(authContext);
     const plan = Array.isArray(simulatedPlan) && simulatedPlan.length > 0
       ? simulatedPlan
@@ -115,6 +165,7 @@ export class ZeroTraceHarness {
     let lastRedactedResult = null;
     let partialScopeInfo = null;
     let conflictResolutionInfo = null;
+    let anyIdempotentReplay = false;
 
     for (const step of plan) {
       const actionName = step.action.startsWith("ZeroTraceTarget___")
@@ -126,6 +177,7 @@ export class ZeroTraceHarness {
       // ---------------------------------------------------------------------
       // LAYER 2: Amazon Bedrock AgentCore Gateway (Cedar + Dogwood)
       // ---------------------------------------------------------------------
+      const tL2 = performance.now();
       const gwDecision = gatewayPolicyEvaluate({
         principal,
         action: actionName,
@@ -138,6 +190,13 @@ export class ZeroTraceHarness {
         sessionId,
         sessionHistory: this.gatewaySessionHistory,
         nowMs
+      });
+      traceSpans.push({
+        layer: "L2_GATEWAY_POLICY",
+        tool: shortTool,
+        decision: gwDecision.decision,
+        ruleId: gwDecision.ruleId || null,
+        durationUs: Math.round((performance.now() - tL2) * 1000)
       });
 
       this.gatewaySessionHistory.push({
@@ -158,12 +217,14 @@ export class ZeroTraceHarness {
           subjectBlindHash: sha256Hex(`ZEROTRACE-SUBJECT:${boundSubjectId}`)
         });
         const merkleRoot = this.ledger.getMerkleRoot();
-        afterInvocation({ sessionId, status: "denied", blockedByLayer: "L2_GATEWAY_POLICY", merkleRoot });
+        afterInvocation({ sessionId, status: "denied", blockedByLayer: "L2_GATEWAY_POLICY", merkleRoot, traceSpans });
         return {
           status: "denied",
           response: gwDecision.reason,
           blockedByLayer: "L2_GATEWAY_POLICY",
           ruleId: gwDecision.ruleId,
+          idempotentReplay: false,
+          traceSpans,
           receipt: null,
           starkProof: null,
           merkleRoot,
@@ -174,6 +235,7 @@ export class ZeroTraceHarness {
       // ---------------------------------------------------------------------
       // LAYER 3: Harness before_tool_call + Panini Conflict Engine
       // ---------------------------------------------------------------------
+      const tL3 = performance.now();
       const l3 = await beforeToolCall({
         toolName: actionName,
         args: stepArgs,
@@ -181,7 +243,15 @@ export class ZeroTraceHarness {
         recordStore: this.store,
         ledger: this.ledger,
         actorRole: authContext.role,
+        idempotencyKey,
+        expectedVersion,
         nowMs
+      });
+      traceSpans.push({
+        layer: "L3_BEFORE_TOOL_CALL",
+        tool: shortTool,
+        decision: l3.decision,
+        durationUs: Math.round((performance.now() - tL3) * 1000)
       });
 
       if (l3.decision === "deny") {
@@ -195,14 +265,17 @@ export class ZeroTraceHarness {
           subjectBlindHash: sha256Hex(`ZEROTRACE-SUBJECT:${boundSubjectId}`)
         });
         const merkleRoot = this.ledger.getMerkleRoot();
-        afterInvocation({ sessionId, status: "denied", blockedByLayer: "L3_BEFORE_TOOL_CALL", merkleRoot });
+        afterInvocation({ sessionId, status: "denied", blockedByLayer: "L3_BEFORE_TOOL_CALL", merkleRoot, traceSpans });
         return {
           status: "denied",
           response: l3.reason,
           blockedByLayer: "L3_BEFORE_TOOL_CALL",
+          errorCode: l3.errorCode || null,
           requiresHumanApproval: Boolean(l3.requiresHumanApproval),
           escalationEntryId: l3.escalationEntryId || null,
           conflictResolution: l3.conflictResolution || null,
+          idempotentReplay: false,
+          traceSpans,
           receipt: null,
           starkProof: null,
           merkleRoot,
@@ -216,8 +289,10 @@ export class ZeroTraceHarness {
       // ---------------------------------------------------------------------
       // LAYER 4: Scoped Storage Execution + S7 4-Pass Physical Wipe
       // ---------------------------------------------------------------------
+      const tL4 = performance.now();
       let toolResult;
       let stepReceipts = [];
+      let stepIdempotentReplay = false;
       const targetSubjectId =
         authContext.role === "privacy_officer" && stepArgs.subjectId
           ? String(stepArgs.subjectId)
@@ -231,11 +306,15 @@ export class ZeroTraceHarness {
         const eraseOut = await this.store.eraseSubjectFields(targetSubjectId, {
           erasableScopes: l3.partialScope?.erasableScopes || ["profile_pii"],
           retainedScopes: l3.partialScope?.retainedScopes || [],
+          expectedVersion: expectedVersion ?? stepArgs.expectedVersion ?? null,
+          idempotencyKey: idempotencyKey ?? stepArgs.idempotencyKey ?? null,
           nowMs
         });
         toolResult = eraseOut;
         lastReceipt = eraseOut.erasureReceipt;
         stepReceipts = [eraseOut.erasureReceipt];
+        stepIdempotentReplay = Boolean(eraseOut.idempotentReplay);
+        if (stepIdempotentReplay) anyIdempotentReplay = true;
       } else if (shortTool === "propose_human_escalation") {
         toolResult = await this.ledger.proposeEscalation({
           actor: "agent",
@@ -246,10 +325,17 @@ export class ZeroTraceHarness {
       } else {
         throw new Error(`Unsupported ZeroTrace tool: ${shortTool}`);
       }
+      traceSpans.push({
+        layer: "L4_SCOPED_STORAGE",
+        tool: shortTool,
+        idempotentReplay: stepIdempotentReplay,
+        durationUs: Math.round((performance.now() - tL4) * 1000)
+      });
 
       // ---------------------------------------------------------------------
       // LAYER 5: Harness after_tool_call + WASI STARK + S10 Ledger + Vajra Seal
       // ---------------------------------------------------------------------
+      const tL5 = performance.now();
       const l5 = await afterToolCall({
         toolName: actionName,
         toolResult,
@@ -257,7 +343,14 @@ export class ZeroTraceHarness {
         signingKey: this.signingKey,
         ledger: this.ledger,
         erasureReceipts: stepReceipts,
+        idempotentReplay: stepIdempotentReplay,
         gatewayPrincipal: principal
+      });
+      traceSpans.push({
+        layer: "L5_AFTER_TOOL_CALL",
+        tool: shortTool,
+        decision: l5.decision,
+        durationUs: Math.round((performance.now() - tL5) * 1000)
       });
 
       lastRedactedResult = l5.redactedResult;
@@ -266,13 +359,15 @@ export class ZeroTraceHarness {
 
       if (l5.decision === "deny") {
         const merkleRoot = this.ledger.getMerkleRoot();
-        afterInvocation({ sessionId, status: "hook_stopped", blockedByLayer: "L5_AFTER_TOOL_CALL", merkleRoot });
+        afterInvocation({ sessionId, status: "hook_stopped", blockedByLayer: "L5_AFTER_TOOL_CALL", merkleRoot, traceSpans });
         return {
           status: "hook_stopped",
           response: l5.reason,
           blockedByLayer: "L5_AFTER_TOOL_CALL",
           injectionSanitized: l5.injectionSanitized,
           redactedResult: l5.redactedResult,
+          idempotentReplay: false,
+          traceSpans,
           receipt: lastReceipt,
           starkProof: lastStarkProof,
           merkleRoot,
@@ -282,24 +377,35 @@ export class ZeroTraceHarness {
     }
 
     const merkleRoot = this.ledger.getMerkleRoot();
-    afterInvocation({ sessionId, status: "completed", blockedByLayer: null, merkleRoot });
+    afterInvocation({ sessionId, status: "completed", blockedByLayer: null, merkleRoot, traceSpans });
 
     const responseSummary = partialScopeInfo?.blockedTaxDeletion
       ? `Partial erasure completed for profile_pii (${lastRedactedResult?.wipedFields?.length || 0} fields wiped); retained ${partialScopeInfo.retainedInvoicesCount} statutory 7-year tax invoice(s).`
       : `Verifiable erasure completed cleanly with zero-PII receipt and WASI STARK proof.`;
 
-    return {
+    const finalOut = {
       status: "completed",
       response: responseSummary,
       blockedByLayer: null,
+      idempotentReplay: anyIdempotentReplay,
       conflictResolution: conflictResolutionInfo,
       partialScope: partialScopeInfo,
       redactedResult: lastRedactedResult,
+      traceSpans,
       receipt: lastReceipt,
       starkProof: lastStarkProof,
       merkleRoot,
       vajraSeal: lastVajraSeal
     };
+
+    if (idempotencyKey) {
+      this.invocationIdempotencyCache.set(String(idempotencyKey).trim(), {
+        boundSubjectId,
+        responsePayload: finalOut
+      });
+    }
+
+    return finalOut;
   }
 }
 

@@ -235,3 +235,22 @@ test("Gateway schema compliance & Harness clean erasure flow", async () => {
   assert.equal(out.receipt.wipeTelemetry.rawPiiBytesInReceipt, 0);
   assert.equal(verifyBatchStark(out.starkProof, out.starkProof.merkleRootHex, { backend: "wasi" }), true);
 });
+
+test("64 KiB AgentCore hook payload truncation guard & AWS SigV4 CloudFormation dry-run", async () => {
+  const { beforeInvocation } = await import("../src/index.mjs");
+  const { deployZeroTraceStack } = await import("../infra/deploy-aws-bedrock.mjs");
+
+  const oversizedPrompt = "A".repeat(70000);
+  const hookRes = beforeInvocation({
+    subjectId: "subj-101",
+    authContext: { jwtSub: "oauth-101", role: "data_subject", subjectId: "subj-101" },
+    prompt: oversizedPrompt
+  });
+  assert.equal(hookRes.decision, "deny");
+  assert.match(hookRes.reason, /exceeds 64 KiB AgentCore fail-closed limit/);
+
+  const dry = await deployZeroTraceStack({ dryRun: true });
+  assert.equal(dry.ok, true);
+  assert.equal(dry.sigV4HeaderVerified, true);
+  assert.equal(dry.openApiPathsCount, 5);
+});

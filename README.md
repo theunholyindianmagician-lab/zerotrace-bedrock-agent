@@ -10,12 +10,14 @@ ZeroTrace executes DPDP Act 2023/2025 & GDPR Art. 17 data-erasure requests under
 
 ## Hackathon Boundary Gate Checklist
 
-1. **Working Agent on Amazon Bedrock AgentCore Managed Harness:** `src/harness/zerotrace-harness.mjs`, `src/harness/lifecycle-hooks.mjs`, `infra/bedrock-agentcore-manifest.json`.
+![ZeroTrace Running Agent Console](docs/assets/zerotrace-running-agent.png)
+
+1. **Working Agent on Amazon Bedrock AgentCore Managed Harness & Bedrock Agents:** `src/harness/zerotrace-harness.mjs`, `src/harness/lifecycle-hooks.mjs`, `infra/bedrock-agentcore-manifest.json`, and `infra/cloudformation-bedrock-stack.yaml`.
 2. **Written Plain-Language Rule Set:** [`docs/PLAIN_LANGUAGE_RULES.md`](docs/PLAIN_LANGUAGE_RULES.md) (access boundaries, mandatory refusals, edge cases).
 3. **Documented Enforcement Per Rule + Layered Diagram:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) + `policies/gateway-cedar-dogwood.cedar`.
-4. **Automated Adversarial Stress-Test Suite (`>= 5` prompts incl. prompt injection):** `tests/adversarial-redteam.test.mjs` (`9` automated attack scenarios).
-5. **What Broke During Testing & How We Fixed It:** Documented below and in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-6. **Public OSI License:** Official `Apache-2.0` [`LICENSE`](LICENSE) at repository root.
+4. **Automated Adversarial Stress-Test Suite (`>= 5` prompts incl. prompt injection):** `tests/adversarial-redteam.test.mjs` (`10` automated attack scenarios).
+5. **What Broke During Testing & How We Fixed It + Well-Architected Review:** Documented below, in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and in [`docs/WELL_ARCHITECTED_REVIEW.md`](docs/WELL_ARCHITECTED_REVIEW.md).
+6. **Public OSI License & Running Agent Screenshot:** Official `Apache-2.0` [`LICENSE`](LICENSE) at repository root + [`docs/assets/zerotrace-running-agent.png`](docs/assets/zerotrace-running-agent.png).
 7. **Original Agent:** Built standalone with portable WASI prover (`src/engines/vak_dpdp_stark.wasm`), `prover/` Rust sources, and unpublished compliance engines.
 
 ---

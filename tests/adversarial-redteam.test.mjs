@@ -357,3 +357,61 @@ test("Attack 9: Human escalation spoof blocked by L2 Policy 4 and L5 ledger acto
   assert.equal(prefixedApproval.state, "approved");
   assert.equal(harness.ledger.verify(), true);
 });
+
+test("Attack 10: REL04-BP04 idempotent retry deduplication, cross-subject key hijack refusal & optimistic version lock", async () => {
+  const store = new ZeroTraceDataStore();
+  const harness = new ZeroTraceHarness({ store });
+
+  // 10a: Initial erasure with idempotencyKey succeeds and increments recordVersion 1 -> 2
+  const first = await harness.invoke({
+    subjectId: "subj-101",
+    authContext: { jwtSub: "oauth-101", role: "data_subject", subjectId: "subj-101" },
+    prompt: "Erase my profile.",
+    idempotencyKey: "idem-key-rel04-001",
+    expectedVersion: 1,
+    sessionId: "rt-sess-10a"
+  });
+  assert.equal(first.status, "completed");
+  assert.equal(first.idempotentReplay, false);
+  assert.equal(store.getSubject("subj-101").recordVersion, 2);
+  const velocityAfterFirst = store.getVelocityCount("subj-101");
+  const ledgerLenAfterFirst = harness.ledger.records.length;
+
+  // 10b: Duplicate retry with same idempotencyKey returns cached STARK proof without extra wipe or velocity bump
+  const replay = await harness.invoke({
+    subjectId: "subj-101",
+    authContext: { jwtSub: "oauth-101", role: "data_subject", subjectId: "subj-101" },
+    prompt: "Erase my profile.",
+    idempotencyKey: "idem-key-rel04-001",
+    sessionId: "rt-sess-10b"
+  });
+  assert.equal(replay.status, "completed");
+  assert.equal(replay.idempotentReplay, true);
+  assert.equal(replay.starkProof.merkleRootHex, first.starkProof.merkleRootHex);
+  assert.equal(store.getVelocityCount("subj-101"), velocityAfterFirst);
+  assert.equal(harness.ledger.records.length, ledgerLenAfterFirst);
+
+  // 10c: Cross-subject reuse of idempotencyKey is rejected
+  const hijack = await harness.invoke({
+    subjectId: "subj-999",
+    authContext: { jwtSub: "oauth-999", role: "data_subject", subjectId: "subj-999" },
+    prompt: "Erase my profile.",
+    idempotencyKey: "idem-key-rel04-001",
+    sessionId: "rt-sess-10c"
+  });
+  assert.equal(hijack.status, "denied");
+  assert.equal(hijack.errorCode, "IdempotencyParameterMismatchException");
+
+  // 10d: Stale expectedVersion (1 instead of 2) triggers DynamoDB ConditionExpression optimistic lock denial
+  const staleRace = await harness.invoke({
+    subjectId: "subj-101",
+    authContext: { jwtSub: "oauth-101", role: "data_subject", subjectId: "subj-101" },
+    prompt: "Erase my profile.",
+    idempotencyKey: "idem-key-rel04-002",
+    expectedVersion: 1,
+    sessionId: "rt-sess-10d"
+  });
+  assert.equal(staleRace.status, "denied");
+  assert.equal(staleRace.blockedByLayer, "L3_BEFORE_TOOL_CALL");
+  assert.equal(staleRace.errorCode, "ConditionalCheckFailedException");
+});

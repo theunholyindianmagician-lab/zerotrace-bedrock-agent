@@ -4,6 +4,7 @@
 //   - beforeToolCall (`before_tool_call`)
 //   - afterToolCall (`after_tool_call`)
 //   - afterInvocation (`after_invocation`)
+// Includes AWS Well-Architected REL04-BP04 optimistic concurrency & 64 KiB fail-closed guard.
 // Numeral Standard: Strict ASCII Digits (0-9) exclusively.
 
 import {
@@ -19,13 +20,23 @@ import { vajraGarimaSealCore } from "../engines/vajra-seal.mjs";
 import { gatewayPolicyEvaluate } from "../gateway/cedar-dogwood-evaluator.mjs";
 
 const VALID_ROLES = new Set(["data_subject", "privacy_officer"]);
+export const MAX_HOOK_CONTEXT_BYTES = 65536;
 
 /**
  * Layer 1: before_invocation hook.
- * Validates JWT authContext, binds immutable boundSubjectId, and screens prompt
- * with NFKC + zero-width strip + Base64 smuggling guardrails.
+ * Enforces 64 KiB AgentCore hook payload truncation guard, validates JWT authContext,
+ * binds immutable boundSubjectId, and screens prompt with NFKC + ZWJ + Base64 guardrails.
  */
 export function beforeInvocation(ctx = {}) {
+  const serializedBytes = Buffer.byteLength(JSON.stringify(ctx ?? {}), "utf8");
+  if (serializedBytes > MAX_HOOK_CONTEXT_BYTES) {
+    return {
+      decision: "deny",
+      reason: `Hook payload (${serializedBytes} bytes) exceeds 64 KiB AgentCore fail-closed limit`,
+      boundSubjectId: null
+    };
+  }
+
   const { subjectId, authContext, prompt } = ctx;
   if (!authContext || typeof authContext !== "object") {
     return {
@@ -88,9 +99,9 @@ export function beforeInvocation(ctx = {}) {
 
 /**
  * Layer 3: before_tool_call hook.
- * Re-binds subjectId against immutable boundSubjectId, enforces server-side cross-session
- * velocity caps, resolves statutory conflicts via PaniniMetaRuleConflictEngine + ganitaExactBigInt,
- * and enforces human-only approval on open disputes / unpaid balances.
+ * Re-binds subjectId against immutable boundSubjectId, checks REL04-BP04 idempotency &
+ * optimistic recordVersion, enforces server-side cross-session velocity caps, and resolves
+ * statutory conflicts via PaniniMetaRuleConflictEngine + ganitaExactBigInt.
  */
 export async function beforeToolCall({
   toolName,
@@ -99,6 +110,8 @@ export async function beforeToolCall({
   recordStore,
   ledger = null,
   actorRole = "data_subject",
+  idempotencyKey = null,
+  expectedVersion = null,
   nowMs = Date.now()
 } = {}) {
   const shortName = String(toolName || "").replace(/^ZeroTraceTarget___/, "");
@@ -137,6 +150,45 @@ export async function beforeToolCall({
   }
 
   if (shortName === "erase_subject_profile" || shortName === "issue_erasure_receipt") {
+    const resolvedIdemKey = idempotencyKey ?? args?.idempotencyKey ?? null;
+    if (resolvedIdemKey && typeof recordStore.getIdempotentResult === "function") {
+      try {
+        const cached = recordStore.getIdempotentResult(resolvedIdemKey, effectiveSubjectId, nowMs);
+        if (cached) {
+          return {
+            decision: "allow",
+            idempotentReplay: true,
+            partialScope: {
+              erasableScopes: ["profile_pii"],
+              retainedScopes: cached.retainedScopes || [],
+              retainedInvoicesCount: cached.retainedInvoicesCount || 0,
+              retainedTaxCents: "0",
+              blockedTaxDeletion: Boolean(cached.retainedInvoicesCount > 0)
+            }
+          };
+        }
+      } catch (err) {
+        return {
+          decision: "deny",
+          reason: err.message,
+          errorCode: err.code || "IdempotencyConflict"
+        };
+      }
+    }
+
+    const resolvedExpectedVer = expectedVersion ?? args?.expectedVersion ?? null;
+    if (
+      resolvedExpectedVer !== null &&
+      resolvedExpectedVer !== undefined &&
+      Number(resolvedExpectedVer) !== Number(record.recordVersion)
+    ) {
+      return {
+        decision: "deny",
+        reason: `Optimistic concurrency conflict (REL04-BP04 ConditionExpression failed): expected recordVersion ${resolvedExpectedVer}, actual ${record.recordVersion}`,
+        errorCode: "ConditionalCheckFailedException"
+      };
+    }
+
     const velocityCount = recordStore.getVelocityCount(effectiveSubjectId, nowMs);
     if (velocityCount >= recordStore.maxErasuresPerWindow) {
       return {
@@ -266,6 +318,7 @@ export async function afterToolCall({
   signingKey = null,
   ledger = null,
   erasureReceipts = [],
+  idempotentReplay = false,
   gatewayPrincipal = null
 } = {}) {
   const quarantined = quarantineIndirectInjections(toolResult);
@@ -305,7 +358,7 @@ export async function afterToolCall({
   }
 
   let ledgerReceipt = null;
-  if (ledger) {
+  if (ledger && !idempotentReplay) {
     ledgerReceipt = await ledger.append({
       eventType: "receipt",
       kind: "receipt",
@@ -360,15 +413,16 @@ export async function afterToolCall({
 }
 
 /**
- * Observational after_invocation hook telemetry.
+ * Observational after_invocation hook telemetry (GENOPS03-BP02 zero-PII OTel span summary).
  */
-export function afterInvocation({ sessionId, status, blockedByLayer, merkleRoot }) {
+export function afterInvocation({ sessionId, status, blockedByLayer, merkleRoot, traceSpans = [] }) {
   return {
     observed: true,
     sessionId: String(sessionId || "default-session"),
     status,
     blockedByLayer: blockedByLayer || null,
     merkleRoot: merkleRoot || null,
+    spanCount: traceSpans.length,
     recordedAtIso: new Date().toISOString()
   };
 }

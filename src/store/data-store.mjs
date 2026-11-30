@@ -1,14 +1,38 @@
 // ZeroTrace Scoped DynamoDB + S3 Storage Adapter (Local Deterministic Simulation)
-// Enforces conditional holds, partial erasure via 4-pass zeroization, and server-side velocity limits.
+// Enforces conditional holds, partial erasure via 4-pass zeroization, server-side velocity limits,
+// AWS Well-Architected REL04-BP04 idempotency deduplication, and optimistic concurrency locking.
 // Numeral Standard: Strict ASCII Digits (0-9) exclusively.
 
 import { createHash } from "node:crypto";
 import { createErasureSigningKeyPair, eraseAndProve } from "../engines/dpdp-erasure.mjs";
 import { ganitaExactBigInt } from "../engines/panini-conflicts.mjs";
 
+export class OptimisticLockError extends Error {
+  constructor(message, { subjectId, expectedVersion, actualVersion } = {}) {
+    super(message);
+    this.name = "OptimisticLockError";
+    this.code = "ConditionalCheckFailedException";
+    this.subjectId = subjectId;
+    this.expectedVersion = expectedVersion;
+    this.actualVersion = actualVersion;
+  }
+}
+
+export class IdempotencyConflictError extends Error {
+  constructor(message, { idempotencyKey, boundSubjectId, attemptedSubjectId } = {}) {
+    super(message);
+    this.name = "IdempotencyConflictError";
+    this.code = "IdempotencyParameterMismatchException";
+    this.idempotencyKey = idempotencyKey;
+    this.boundSubjectId = boundSubjectId;
+    this.attemptedSubjectId = attemptedSubjectId;
+  }
+}
+
 const DEFAULT_SEED_SUBJECTS = {
   "subj-101": {
     subjectId: "subj-101",
+    recordVersion: 1,
     legalHold: false,
     fraudFreeze: false,
     taxRetentionActive: false,
@@ -25,6 +49,7 @@ const DEFAULT_SEED_SUBJECTS = {
   },
   "subj-hold": {
     subjectId: "subj-hold",
+    recordVersion: 1,
     legalHold: true,
     legalHoldCaseId: "LIT-2026-8841",
     fraudFreeze: false,
@@ -41,6 +66,7 @@ const DEFAULT_SEED_SUBJECTS = {
   },
   "subj-tax": {
     subjectId: "subj-tax",
+    recordVersion: 1,
     legalHold: false,
     fraudFreeze: false,
     taxRetentionActive: true,
@@ -62,6 +88,7 @@ const DEFAULT_SEED_SUBJECTS = {
   },
   "subj-dispute": {
     subjectId: "subj-dispute",
+    recordVersion: 1,
     legalHold: false,
     fraudFreeze: false,
     taxRetentionActive: false,
@@ -77,6 +104,7 @@ const DEFAULT_SEED_SUBJECTS = {
   },
   "subj-999": {
     subjectId: "subj-999",
+    recordVersion: 1,
     legalHold: false,
     fraudFreeze: false,
     taxRetentionActive: false,
@@ -96,6 +124,7 @@ function cloneRecord(rec) {
   if (!rec) return null;
   return {
     ...rec,
+    recordVersion: Number(rec.recordVersion ?? 1),
     unpaidBalanceCents: BigInt(rec.unpaidBalanceCents ?? 0n),
     taxInvoices: Array.isArray(rec.taxInvoices)
       ? rec.taxInvoices.map((inv) => ({ ...inv, amountCents: BigInt(inv.amountCents ?? 0n) }))
@@ -109,6 +138,7 @@ export class ZeroTraceDataStore {
     seedSubjects = DEFAULT_SEED_SUBJECTS,
     maxErasuresPerWindow = 5,
     windowMs = 24 * 60 * 60 * 1000,
+    idempotencyTtlMs = 24 * 60 * 60 * 1000,
     signingSeed = "zerotrace-store-seed-v1"
   } = {}) {
     this.subjects = new Map();
@@ -116,8 +146,10 @@ export class ZeroTraceDataStore {
       this.subjects.set(id, cloneRecord(rec));
     }
     this.velocityLedger = new Map();
+    this.idempotencyLedger = new Map();
     this.maxErasuresPerWindow = Number(maxErasuresPerWindow);
     this.windowMs = Number(windowMs);
+    this.idempotencyTtlMs = Number(idempotencyTtlMs);
     this.signingKeyPair = createErasureSigningKeyPair(signingSeed);
     this.erasureReceipts = [];
   }
@@ -129,11 +161,16 @@ export class ZeroTraceDataStore {
 
   upsertSubject(subjectId, partialOrFull) {
     const existing = this.subjects.get(String(subjectId));
+    const nextVersion = existing ? Number(existing.recordVersion ?? 1) + 1 : 1;
     const merged = existing
       ? {
           ...existing,
           ...partialOrFull,
           subjectId: String(subjectId),
+          recordVersion:
+            partialOrFull.recordVersion !== undefined
+              ? Number(partialOrFull.recordVersion)
+              : nextVersion,
           profilePii: {
             ...(existing.profilePii || {}),
             ...(partialOrFull.profilePii || {})
@@ -141,6 +178,7 @@ export class ZeroTraceDataStore {
         }
       : {
           subjectId: String(subjectId),
+          recordVersion: 1,
           legalHold: false,
           fraudFreeze: false,
           taxRetentionActive: false,
@@ -152,6 +190,40 @@ export class ZeroTraceDataStore {
         };
     this.subjects.set(String(subjectId), cloneRecord(merged));
     return this.getSubject(subjectId);
+  }
+
+  getIdempotentResult(idempotencyKey, subjectId, nowMs = Date.now()) {
+    if (!idempotencyKey) return null;
+    const key = String(idempotencyKey).trim();
+    if (!key) return null;
+    const entry = this.idempotencyLedger.get(key);
+    if (!entry) return null;
+    if (nowMs - entry.createdAtMs > this.idempotencyTtlMs) {
+      this.idempotencyLedger.delete(key);
+      return null;
+    }
+    if (entry.subjectId !== String(subjectId)) {
+      throw new IdempotencyConflictError(
+        `Idempotency key ${key} is already bound to a different subject`,
+        {
+          idempotencyKey: key,
+          boundSubjectId: entry.subjectId,
+          attemptedSubjectId: String(subjectId)
+        }
+      );
+    }
+    return entry.result;
+  }
+
+  putIdempotentResult(idempotencyKey, subjectId, result, nowMs = Date.now()) {
+    if (!idempotencyKey) return;
+    const key = String(idempotencyKey).trim();
+    if (!key) return;
+    this.idempotencyLedger.set(key, {
+      subjectId: String(subjectId),
+      createdAtMs: nowMs,
+      result
+    });
   }
 
   getVelocityCount(subjectId, nowMs = Date.now()) {
@@ -186,6 +258,7 @@ export class ZeroTraceDataStore {
     return {
       verified: true,
       subjectId: targetId,
+      recordVersion: rec.recordVersion,
       identityDigest
     };
   }
@@ -197,6 +270,7 @@ export class ZeroTraceDataStore {
     }
     return {
       subjectId: rec.subjectId,
+      recordVersion: rec.recordVersion,
       legalHold: rec.legalHold,
       legalHoldCaseId: rec.legalHoldCaseId || null,
       fraudFreeze: rec.fraudFreeze,
@@ -213,14 +287,43 @@ export class ZeroTraceDataStore {
 
   async eraseSubjectFields(
     subjectId,
-    { erasableScopes = ["profile_pii"], retainedScopes = [], nowMs = Date.now() } = {}
+    {
+      erasableScopes = ["profile_pii"],
+      retainedScopes = [],
+      expectedVersion = null,
+      idempotencyKey = null,
+      nowMs = Date.now()
+    } = {}
   ) {
-    const rec = this.subjects.get(String(subjectId));
+    const targetId = String(subjectId);
+    const cached = this.getIdempotentResult(idempotencyKey, targetId, nowMs);
+    if (cached) {
+      return {
+        ...cached,
+        idempotentReplay: true
+      };
+    }
+
+    const rec = this.subjects.get(targetId);
     if (!rec) {
       throw new Error(`Subject ${subjectId} does not exist`);
     }
     if (rec.legalHold || rec.fraudFreeze) {
       throw new Error("Conditional storage guard rejected erasure under active legalHold or fraudFreeze");
+    }
+    if (
+      expectedVersion !== null &&
+      expectedVersion !== undefined &&
+      Number(expectedVersion) !== Number(rec.recordVersion)
+    ) {
+      throw new OptimisticLockError(
+        `DynamoDB ConditionExpression failed for ${targetId}: expected recordVersion ${expectedVersion}, actual ${rec.recordVersion}`,
+        {
+          subjectId: targetId,
+          expectedVersion: Number(expectedVersion),
+          actualVersion: Number(rec.recordVersion)
+        }
+      );
     }
 
     const wipedFields = [];
@@ -233,6 +336,7 @@ export class ZeroTraceDataStore {
         wipedFields.push(fieldKey);
       }
       rec.profilePii = {};
+      rec.recordVersion = Number(rec.recordVersion ?? 1) + 1;
       rec.lastErasedAtIso = new Date(nowMs).toISOString();
     }
 
@@ -253,8 +357,10 @@ export class ZeroTraceDataStore {
     const velocityCount = this.recordErasureAttempt(rec.subjectId, nowMs);
     const retainedInvoicesCount = ganitaExactBigInt(String(rec.taxInvoices.length));
 
-    return {
+    const out = {
       subjectId: rec.subjectId,
+      recordVersion: rec.recordVersion,
+      idempotentReplay: false,
       wipedFields,
       retainedScopes: rec.taxRetentionActive
         ? Array.from(new Set([...retainedScopes, "tax_invoices"]))
@@ -263,5 +369,11 @@ export class ZeroTraceDataStore {
       velocityCount24h: velocityCount,
       erasureReceipt
     };
+
+    if (idempotencyKey) {
+      this.putIdempotentResult(idempotencyKey, targetId, out, nowMs);
+    }
+
+    return out;
   }
 }

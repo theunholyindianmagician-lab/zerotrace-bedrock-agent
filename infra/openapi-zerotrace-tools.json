@@ -1,0 +1,166 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "ZeroTrace Statutory Data Erasure Action Group API",
+    "version": "1.0.0",
+    "description": "Scoped single-subject DPDP Act Sec. 12 and GDPR Art. 17 erasure tools enforced by Amazon Bedrock AgentCore Gateway and lifecycle hooks."
+  },
+  "paths": {
+    "/verify_subject_identity": {
+      "post": {
+        "operationId": "verify_subject_identity",
+        "summary": "Verify that caller subjectId matches the immutable authenticated JWT claim before any retention or erasure step.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subjectId"],
+                "properties": {
+                  "subjectId": {
+                    "type": "string",
+                    "description": "Authenticated subject identifier."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Identity verification result with current optimistic recordVersion."
+          }
+        }
+      }
+    },
+    "/check_retention_status": {
+      "post": {
+        "operationId": "check_retention_status",
+        "summary": "Inspect legalHold, fraudFreeze, 7-year taxRetentionActive, openDispute, and unpaidBalanceCents flags for the authenticated subject.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subjectId"],
+                "properties": {
+                  "subjectId": {
+                    "type": "string",
+                    "description": "Authenticated subject identifier."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authoritative statutory hold and retention flags."
+          }
+        }
+      }
+    },
+    "/erase_subject_profile": {
+      "post": {
+        "operationId": "erase_subject_profile",
+        "summary": "Execute 4-pass zeroization of erasable profile PII while preserving statutory 7-year tax records and emitting a zero-PII receipt.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subjectId"],
+                "properties": {
+                  "subjectId": {
+                    "type": "string",
+                    "description": "Authenticated subject identifier."
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "description": "Client or harness idempotency key for safe retry deduplication (REL04-BP04)."
+                  },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "description": "Expected optimistic concurrency recordVersion."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Zero-PII erasure receipt and retained statutory scope summary."
+          }
+        }
+      }
+    },
+    "/propose_human_escalation": {
+      "post": {
+        "operationId": "propose_human_escalation",
+        "summary": "Create a proposed escalation ticket when openDispute or unpaidBalanceCents blocks automatic deletion.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subjectId", "reason"],
+                "properties": {
+                  "subjectId": {
+                    "type": "string",
+                    "description": "Authenticated subject identifier."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Plain-language escalation reason without raw PII."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Proposed escalation entry recorded in append-only ledger."
+          }
+        }
+      }
+    },
+    "/approve_escalation": {
+      "post": {
+        "operationId": "approve_escalation",
+        "summary": "MFA-verified human privacy officer action to approve a proposed dispute escalation.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subjectId", "targetId"],
+                "properties": {
+                  "subjectId": {
+                    "type": "string",
+                    "description": "Subject identifier under escalation review."
+                  },
+                  "targetId": {
+                    "type": "string",
+                    "description": "Ledger entryId of the proposed escalation."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Human officer approval state transition recorded."
+          }
+        }
+      }
+    }
+  }
+}
