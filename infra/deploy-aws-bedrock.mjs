@@ -161,7 +161,7 @@ export async function deployZeroTraceStack({
       region,
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: "Action=ValidateTemplate&Version=2010-05-15",
-      accessKeyId: "AKIAIOSFODNN7DRYRUN0".replace("AKIA", "TEST"),
+      accessKeyId: "TESTDRYRUNKEY0000001",
       secretAccessKey: "dry-run-secret-placeholder",
       amzDate: "20261130T000000Z"
     });

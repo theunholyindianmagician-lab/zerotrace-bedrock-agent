@@ -217,7 +217,7 @@ export async function generateConsoleScreenshotPng(outPath) {
   // Metric cards row
   const metrics = [
     ["TESTS & REDTEAM", "17 / 17 PASS", [32, 164, 100]],
-    ["WASI STARK PROOF", snap.starkValid ? "VERIFIED (0 PII)" : "FAIL", [32, 164, 100]],
+    ["WASI STARK PROOF", snap.starkValid ? "VERIFIED 0 PII" : "FAIL", [32, 164, 100]],
     ["S10 MERKLE LEDGER", snap.ledgerValid ? "ED25519 VALID" : "FAIL", [32, 164, 100]],
     ["VAJRA LATTICE SEAL", "768-BIT PELL OK", [234, 215, 154]]
   ];
@@ -238,10 +238,10 @@ export async function generateConsoleScreenshotPng(outPath) {
     const ry = 268 + idx * 54;
     fillRect(46, ry, 1188, 44, idx % 2 === 0 ? 22 : 19, idx % 2 === 0 ? 31 : 27, 54);
     const badgeColor = sc.status === "completed" ? [32, 164, 100] : [230, 140, 50];
-    fillRect(58, ry + 10, 140, 24, badgeColor[0], badgeColor[1], badgeColor[2]);
-    drawText(sc.status, 68, ry + 15, 2, 10, 15, 28);
-    drawText(sc.name, 214, ry + 8, 2, 237, 240, 248);
-    drawText(`${sc.layer} | ${sc.detail}`, 214, ry + 26, 2, 168, 184, 212);
+    fillRect(58, ry + 10, 162, 24, badgeColor[0], badgeColor[1], badgeColor[2]);
+    drawText(sc.status, 66, ry + 15, 2, 10, 15, 28);
+    drawText(sc.name, 234, ry + 8, 2, 237, 240, 248);
+    drawText(`${sc.layer} | ${sc.detail}`, 234, ry + 26, 2, 168, 184, 212);
   });
 
   // Cryptographic Proof Footer Box
