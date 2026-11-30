@@ -24,5 +24,5 @@ Running the AWS Well-Architected Review across `infra/bedrock-agentcore-manifest
 | **Idempotent Retry Duplicate Wipes** | `2` wipes + `2` ledger entries on retry | **`0` duplicate wipes (`idempotentReplay: true`)** |
 | **Stale Concurrent Write Protection** | Last-write-wins overwrite | **Blocked (`ConditionalCheckFailedException`)** |
 | **Oversized (`> 64 KiB`) Hook Payload** | Unchecked before JSON serialization | **Fail-closed `deny` at `L1_BEFORE_INVOCATION`** |
-| **Automated Test & Red-Team Suite** | `15 / 15` (`9` adversarial attacks) | **`24 / 24` PASS (`7` unit + `10` adversarial attacks + `7` audit regressions)** |
-| **Live AWS Bedrock Stack Provisioning** | Blueprint JSON only | **Full `AWS::Bedrock::Agent` + `AWS::Bedrock::Guardrail` CloudFormation stack + pure-Node SigV4 deployer (`infra/deploy-aws-bedrock.mjs`)** |
+| **Automated Test & Red-Team Suite** | `15 / 15` (`9` adversarial attacks) | **`32 / 32` PASS (`7` unit + `10` adversarial attacks + `7` audit regressions + `8` CloudFormation Lambda tests)** |
+| **Live AWS Bedrock Stack Provisioning** | Blueprint JSON only | **Converse tool-use agent Lambda + `AWS::Bedrock::Guardrail` CloudFormation stack + pure-Node SigV4 deployer (`infra/deploy-aws-bedrock.mjs`)** |

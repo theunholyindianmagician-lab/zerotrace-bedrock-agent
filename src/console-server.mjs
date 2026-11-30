@@ -216,7 +216,7 @@ export async function generateConsoleScreenshotPng(outPath) {
 
   // Metric cards row
   const metrics = [
-    ["TESTS & REDTEAM", "24 / 24 PASS", [32, 164, 100]],
+    ["TESTS & REDTEAM", "32 / 32 PASS", [32, 164, 100]],
     ["WASI STARK PROOF", snap.starkValid ? "VERIFIED 0 PII" : "FAIL", [32, 164, 100]],
     ["S10 MERKLE LEDGER", snap.ledgerValid ? "ED25519 VALID" : "FAIL", [32, 164, 100]],
     ["VAJRA LATTICE SEAL", "768-BIT PELL OK", [234, 215, 154]]
@@ -336,7 +336,7 @@ function renderHtml(snap) {
     </div>
     <div class="card">
       <h2>One-Click Live Upload to Amazon Bedrock (CloudFormation Stack)</h2>
-      <p>Paste temporary AWS session credentials (or use AWS CloudShell with <code>infra/cloudformation-bedrock-stack.yaml</code>) to provision <code>ZeroTraceGuardrail</code>, KMS CMK, DynamoDB PITR Ledgers, and <code>ZeroTraceBedrockAgent</code> live in your AWS account:</p>
+      <p>Paste temporary AWS session credentials (or use AWS CloudShell with <code>infra/cloudformation-bedrock-stack.yaml</code>) to provision <code>ZeroTraceGuardrail</code>, KMS CMK, DynamoDB PITR Ledgers, and the <code>ZeroTraceAgentLambda</code> Converse agent live in your AWS account:</p>
       <form id="deploy-form" class="grid">
         <input name="region" placeholder="Region (us-east-1)" value="us-east-1" />
         <input name="stackName" placeholder="Stack Name" value="zerotrace-bedrock-prod" />

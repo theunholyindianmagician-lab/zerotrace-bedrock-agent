@@ -303,9 +303,9 @@ export async function deployZeroTraceStack({
     stackName,
     stackStatus: finalStatus,
     outputs,
-    bedrockConsoleUrl: outputs.BedrockAgentId
-      ? `https://${region}.console.aws.amazon.com/bedrock/home?region=${region}#/agents/${outputs.BedrockAgentId}`
-      : `https://${region}.console.aws.amazon.com/bedrock/home?region=${region}#/agents`
+    agentConsoleUrl: outputs.AgentFunctionName
+      ? `https://${region}.console.aws.amazon.com/lambda/home?region=${region}#/functions/${outputs.AgentFunctionName}`
+      : `https://${region}.console.aws.amazon.com/cloudformation/home?region=${region}#/stacks`
   };
 }
 

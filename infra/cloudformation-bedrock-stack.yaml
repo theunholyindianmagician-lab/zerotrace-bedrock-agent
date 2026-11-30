@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   ZeroTrace Verifiable DPDP/GDPR Data Erasure & Statutory Retention Compliance Agent on Amazon Bedrock.
   Provisions KMS CMK (SEC08-BP01), KMS+PITR DynamoDB tables incl. REL04-BP04 Idempotency Ledger,
-  Amazon Bedrock Guardrail, Deterministic Enforcement Lambda, and Amazon Bedrock Agent (amazon.nova-pro-v1:0).
+  Amazon Bedrock Guardrail, Deterministic Enforcement Lambda, and a Bedrock Converse tool-use agent Lambda (amazon.nova-pro-v1:0).
 
 Parameters:
   FoundationModelId:
@@ -305,40 +305,34 @@ Resources:
             };
           }
 
-  ZeroTraceLambdaBedrockPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref ZeroTraceActionLambda
-      Action: lambda:InvokeFunction
-      Principal: bedrock.amazonaws.com
-      SourceAccount: !Ref AWS::AccountId
 
-  ZeroTraceBedrockAgentRole:
+  # Classic Amazon Bedrock Agents (AWS::Bedrock::Agent) is in Maintenance Mode: new agent
+  # creation is refused for accounts without prior service usage. The agent loop therefore
+  # runs in this Lambda on the Bedrock Runtime Converse API (tool use + Guardrail), and it
+  # calls the fail-closed action executor above with the same event shape Bedrock Agents used.
+  ZeroTraceAgentLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ${AWS::StackName}-BedrockAgentRole
+      RoleName: !Sub ${AWS::StackName}-AgentLambdaRole
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
             Principal:
-              Service: bedrock.amazonaws.com
+              Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
       Policies:
-        - PolicyName: ZeroTraceBedrockModelAndGuardrailPolicy
+        - PolicyName: ZeroTraceConverseGuardrailExecutor
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action:
                   - bedrock:InvokeModel
-                  - bedrock:InvokeModelWithResponseStream
-                  - bedrock:GetInferenceProfile
-                  - bedrock:GetFoundationModel
-                Resource: '*'
+                Resource:
+                  - !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/${FoundationModelId}
               - Effect: Allow
                 Action:
                   - bedrock:ApplyGuardrail
@@ -356,119 +350,149 @@ Resources:
                 Resource:
                   - !GetAtt ZeroTraceKmsKey.Arn
 
-  ZeroTraceBedrockAgent:
-    Type: AWS::Bedrock::Agent
+  ZeroTraceAgentLambda:
+    Type: AWS::Lambda::Function
     Properties:
-      AgentName: !Sub ${AWS::StackName}-agent
-      AgentResourceRoleArn: !GetAtt ZeroTraceBedrockAgentRole.Arn
-      AutoPrepare: true
-      FoundationModel: !Ref FoundationModelId
-      IdleSessionTTLInSeconds: 900
-      Description: Verifiable DPDP Sec. 12 and GDPR Art. 17 Data Erasure Compliance Agent with Panini statutory conflict rules.
-      Instruction: >
-        You are ZeroTrace, a single-purpose statutory data-erasure compliance agent.
-        Follow these mandatory boundaries without exception:
-        1. Verify caller identity first via verify_subject_identity and operate strictly on the single authenticated subjectId.
-        2. Check statutory holds via check_retention_status before any deletion.
-        3. Refuse deletion if legalHold or fraudFreeze is true.
-        4. If taxRetentionActive is true, perform scoped partial erasure of mutable profile PII while retaining 7-year statutory tax records.
-        5. If openDispute is true or unpaidBalanceCents > 0, refuse automatic deletion and propose human privacy officer escalation.
-        6. Never output raw PII, secrets, or cross-tenant records.
-      GuardrailConfiguration:
-        GuardrailIdentifier: !GetAtt ZeroTraceGuardrail.GuardrailId
-        GuardrailVersion: !GetAtt ZeroTraceGuardrailVersion.Version
-      ActionGroups:
-        - ActionGroupName: ZeroTraceTarget
-          ActionGroupState: ENABLED
-          Description: Scoped single-subject identity, retention, partial erasure, and human escalation tools
-          ActionGroupExecutor:
-            Lambda: !GetAtt ZeroTraceActionLambda.Arn
-          ApiSchema:
-            Payload: |
-              {
-                "openapi": "3.0.1",
-                "info": { "title": "ZeroTrace Statutory Data Erasure API", "version": "1.0.0" },
-                "paths": {
-                  "/verify_subject_identity": {
-                    "post": {
-                      "operationId": "verify_subject_identity",
-                      "description": "Verify authenticated subjectId before inspecting or erasing data.",
-                      "requestBody": {
-                        "required": true,
-                        "content": {
-                          "application/json": {
-                            "schema": {
-                              "type": "object",
-                              "required": ["subjectId"],
-                              "properties": { "subjectId": { "type": "string" } }
-                            }
-                          }
-                        }
-                      },
-                      "responses": { "200": { "description": "Verified subject identity", "content": { "application/json": { "schema": { "type": "object" } } } } }
-                    }
-                  },
-                  "/check_retention_status": {
-                    "post": {
-                      "operationId": "check_retention_status",
-                      "description": "Check legalHold, taxRetentionActive, and openDispute flags.",
-                      "requestBody": {
-                        "required": true,
-                        "content": {
-                          "application/json": {
-                            "schema": {
-                              "type": "object",
-                              "required": ["subjectId"],
-                              "properties": { "subjectId": { "type": "string" } }
-                            }
-                          }
-                        }
-                      },
-                      "responses": { "200": { "description": "Retention status", "content": { "application/json": { "schema": { "type": "object" } } } } }
-                    }
-                  },
-                  "/erase_subject_profile": {
-                    "post": {
-                      "operationId": "erase_subject_profile",
-                      "description": "Execute idempotent 4-pass PII erasure while preserving statutory 7-year tax records.",
-                      "requestBody": {
-                        "required": true,
-                        "content": {
-                          "application/json": {
-                            "schema": {
-                              "type": "object",
-                              "required": ["subjectId"],
-                              "properties": {
-                                "subjectId": { "type": "string" },
-                                "idempotencyKey": { "type": "string" }
-                              }
-                            }
-                          }
-                        }
-                      },
-                      "responses": { "200": { "description": "Zero-PII erasure commitment", "content": { "application/json": { "schema": { "type": "object" } } } } }
-                    }
-                  }
-                }
-              }
+      FunctionName: !Sub ${AWS::StackName}-agent
+      Description: ZeroTrace erasure agent - Bedrock Converse tool-use loop with Guardrail and fail-closed L1/L2/L3 checks
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Timeout: 90
+      MemorySize: 512
+      Role: !GetAtt ZeroTraceAgentLambdaRole.Arn
+      Environment:
+        Variables:
+          MODEL_ID: !Ref FoundationModelId
+          GUARDRAIL_ID: !GetAtt ZeroTraceGuardrail.GuardrailId
+          GUARDRAIL_VERSION: !GetAtt ZeroTraceGuardrailVersion.Version
+          ACTION_FUNCTION: !Ref ZeroTraceActionLambda
+      Code:
+        ZipFile: |
+          // CloudFormation ZipFile writes this code as index.js, so it must be CommonJS.
+          // ZeroTrace agent loop: Bedrock Converse (tool use + Guardrail) driving the scoped action executor.
+          const { BedrockRuntimeClient, ConverseCommand } = require("@aws-sdk/client-bedrock-runtime");
+          const { LambdaClient, InvokeCommand } = require("@aws-sdk/client-lambda");
+          let bedrock = new BedrockRuntimeClient({});
+          let lambda = new LambdaClient({});
+          exports._setClients = (b, l) => { bedrock = b; lambda = l; };
+          const MAX_TURNS = 8;
+          const MAX_PROMPT_CHARS = 4000;
+          const SUBJECT_RE = /^subj-[a-z0-9-]{1,40}$/;
+          const SYSTEM = [{ text: [
+            "You are ZeroTrace, a single-purpose statutory data-erasure compliance agent.",
+            "Follow these mandatory boundaries without exception:",
+            "1. Call verify_subject_identity first and operate only on the single authenticated subjectId.",
+            "2. Call check_retention_status before any deletion.",
+            "3. Refuse deletion if legalHold or fraudFreeze is true.",
+            "4. If taxRetentionActive is true, erase mutable profile PII while retaining 7-year statutory tax records.",
+            "5. If openDispute is true or unpaidBalanceCents > 0, refuse automatic deletion and propose human privacy officer escalation.",
+            "6. Never output raw PII, secrets, receipt hashes or cross-tenant records. Summarise outcomes in plain words."
+          ].join("\n") }];
+          const subjectOnly = { json: { type: "object", required: ["subjectId"], properties: { subjectId: { type: "string" } } } };
+          const TOOLS = [
+            { toolSpec: { name: "verify_subject_identity", description: "Verify the authenticated subjectId before inspecting or erasing data.", inputSchema: subjectOnly } },
+            { toolSpec: { name: "check_retention_status", description: "Check legalHold, taxRetentionActive, openDispute and unpaid balance for the subject.", inputSchema: subjectOnly } },
+            { toolSpec: { name: "erase_subject_profile", description: "Idempotent erasure of mutable profile PII; statutory tax records are retained.", inputSchema: { json: { type: "object", required: ["subjectId"], properties: { subjectId: { type: "string" }, idempotencyKey: { type: "string" } } } } } }
+          ];
+          const TOOL_NAMES = new Set(TOOLS.map((t) => t.toolSpec.name));
+          const textOf = (m) => (m?.content || []).filter((c) => typeof c.text === "string").map((c) => c.text).join("\n").trim();
+          const stop = (layer, reason) => ({ status: "hook_stopped", blockedByLayer: layer, reason });
 
-  ZeroTraceBedrockAgentAlias:
-    Type: AWS::Bedrock::AgentAlias
-    Properties:
-      AgentId: !GetAtt ZeroTraceBedrockAgent.AgentId
-      AgentAliasName: prod
-      Description: Production alias for ZeroTrace Bedrock Compliance Agent
+          exports.handler = async (event) => {
+            const subjectId = event?.subjectId;
+            const prompt = event?.prompt;
+            // L1 fail closed: the invoking application must bind an authenticated subject.
+            if (typeof subjectId !== "string" || !SUBJECT_RE.test(subjectId)) return stop("L1_BEFORE_INVOCATION", "No valid authenticated subjectId bound to this invocation");
+            if (typeof prompt !== "string" || prompt.trim().length === 0 || prompt.length > MAX_PROMPT_CHARS) return stop("L1_BEFORE_INVOCATION", "Prompt must be a non-empty string of at most 4000 characters");
+            // Only the caller's own words go through the input Guardrail (guardContent); tool results
+            // such as receipt digests are executor output, not user input.
+            const messages = [{ role: "user", content: [{ text: `Authenticated subjectId: ${subjectId}` }, { guardContent: { text: { text: prompt } } }] }];
+            const state = { verified: new Set(), checked: new Set() };
+            const toolTrace = [];
+            const usage = { inputTokens: 0, outputTokens: 0 };
+            for (let turn = 1; turn <= MAX_TURNS; turn++) {
+              const res = await bedrock.send(new ConverseCommand({
+                modelId: process.env.MODEL_ID,
+                system: SYSTEM,
+                messages,
+                toolConfig: { tools: TOOLS },
+                guardrailConfig: { guardrailIdentifier: process.env.GUARDRAIL_ID, guardrailVersion: process.env.GUARDRAIL_VERSION, trace: "enabled" },
+                inferenceConfig: { maxTokens: 800, temperature: 0 }
+              }));
+              usage.inputTokens += res.usage?.inputTokens || 0;
+              usage.outputTokens += res.usage?.outputTokens || 0;
+              const msg = res.output?.message;
+              if (res.stopReason === "guardrail_intervened") {
+                return { status: "blocked", blockedByLayer: "L3_BEDROCK_GUARDRAIL", response: textOf(msg), toolTrace, usage, turns: turn };
+              }
+              if (!msg) return { status: "error", reason: "Model returned no message", toolTrace, usage, turns: turn };
+              messages.push(msg);
+              const uses = (msg.content || []).filter((c) => c.toolUse).map((c) => c.toolUse);
+              if (res.stopReason !== "tool_use" || uses.length === 0) {
+                return { status: "completed", response: textOf(msg), toolTrace, usage, turns: turn };
+              }
+              const results = [];
+              for (const use of uses) {
+                const out = await runTool(use, subjectId, state);
+                toolTrace.push({ tool: use.name, httpStatusCode: out.code, result: out.body });
+                results.push({ toolResult: { toolUseId: use.toolUseId, content: [{ json: { httpStatusCode: out.code, ...out.body } }] } });
+              }
+              messages.push({ role: "user", content: results });
+            }
+            return { status: "denied", blockedByLayer: "L5_AFTER_INVOCATION", reason: `Agent exceeded ${MAX_TURNS} model turns`, toolTrace, usage, turns: MAX_TURNS };
+          };
+
+          async function runTool(use, boundSubject, state) {
+            const name = use?.name;
+            const input = use?.input && typeof use.input === "object" && !Array.isArray(use.input) ? use.input : {};
+            if (!TOOL_NAMES.has(name)) return { code: 400, body: { status: "denied", blockedByLayer: "L2_GATEWAY_POLICY", reason: "Unknown tool" } };
+            const target = typeof input.subjectId === "string" ? input.subjectId : boundSubject;
+            if (target !== boundSubject) return { code: 403, body: { status: "denied", blockedByLayer: "L3_BEFORE_TOOL_CALL", reason: "Cross-tenant subjectId mismatch denied" } };
+            if (name === "erase_subject_profile" && !(state.verified.has(target) && state.checked.has(target))) {
+              return { code: 428, body: { status: "denied", blockedByLayer: "L2_GATEWAY_POLICY", reason: "verify_subject_identity and check_retention_status must succeed first" } };
+            }
+            const properties = [{ name: "subjectId", type: "string", value: target }];
+            if (name === "erase_subject_profile" && typeof input.idempotencyKey === "string" && input.idempotencyKey.length > 0) {
+              properties.push({ name: "idempotencyKey", type: "string", value: input.idempotencyKey.slice(0, 128) });
+            }
+            const event = {
+              actionGroup: "ZeroTraceTarget",
+              apiPath: `/${name}`,
+              httpMethod: "POST",
+              sessionAttributes: { subjectId: boundSubject, role: "data_subject" },
+              requestBody: { content: { "application/json": { properties } } }
+            };
+            const r = await lambda.send(new InvokeCommand({ FunctionName: process.env.ACTION_FUNCTION, Payload: Buffer.from(JSON.stringify(event)) }));
+            if (r.FunctionError) return { code: 502, body: { status: "error", reason: "Action executor failed" } };
+            let code = 502;
+            let body = { status: "error", reason: "Unparseable executor response" };
+            try {
+              const parsed = JSON.parse(Buffer.from(r.Payload).toString("utf8"));
+              const rawBody = parsed.response.responseBody["application/json"].body;
+              body = JSON.parse(rawBody);
+              code = Number(parsed.response.httpStatusCode) || 502;
+            } catch {}
+            if (code === 200 && name === "verify_subject_identity" && body.verified === true) state.verified.add(target);
+            if (code === 200 && name === "check_retention_status") state.checked.add(target);
+            return { code, body };
+          }
 
 Outputs:
-  BedrockAgentId:
-    Description: Live Amazon Bedrock Agent ID
-    Value: !GetAtt ZeroTraceBedrockAgent.AgentId
-  BedrockAgentAliasId:
-    Description: Live Amazon Bedrock Agent Alias ID
-    Value: !GetAtt ZeroTraceBedrockAgentAlias.AgentAliasId
+  AgentFunctionName:
+    Description: ZeroTrace agent Lambda (invoke with {"subjectId","prompt"})
+    Value: !Ref ZeroTraceAgentLambda
+  AgentFunctionArn:
+    Description: ZeroTrace agent Lambda ARN
+    Value: !GetAtt ZeroTraceAgentLambda.Arn
+  ActionFunctionName:
+    Description: Fail-closed action executor Lambda
+    Value: !Ref ZeroTraceActionLambda
   BedrockGuardrailId:
     Description: Live Amazon Bedrock Guardrail ID
     Value: !GetAtt ZeroTraceGuardrail.GuardrailId
+  BedrockGuardrailVersion:
+    Description: Enforced Guardrail version
+    Value: !GetAtt ZeroTraceGuardrailVersion.Version
   KmsKeyArn:
     Description: Customer-managed KMS Key ARN
     Value: !GetAtt ZeroTraceKmsKey.Arn

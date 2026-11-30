@@ -9,11 +9,11 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --no-warnings --test tests/unit.test.mjs tests/adversarial-redteam.test.mjs tests/regression-audit.test.mjs",
+    "test": "node --no-warnings --test tests/unit.test.mjs tests/adversarial-redteam.test.mjs tests/regression-audit.test.mjs tests/cfn-lambdas.test.mjs",
     "test:unit": "node --no-warnings --test tests/unit.test.mjs",
     "test:redteam": "node --no-warnings --test tests/adversarial-redteam.test.mjs",
     "test:regression": "node --no-warnings --test tests/regression-audit.test.mjs",
-    "test:all": "node --no-warnings --test tests/unit.test.mjs tests/adversarial-redteam.test.mjs tests/regression-audit.test.mjs",
+    "test:all": "node --no-warnings --test tests/unit.test.mjs tests/adversarial-redteam.test.mjs tests/regression-audit.test.mjs tests/cfn-lambdas.test.mjs",
     "demo": "node --no-warnings src/cli.mjs",
     "console": "node --no-warnings src/console-server.mjs",
     "screenshot": "node --no-warnings src/console-server.mjs --generate-screenshot docs/assets/zerotrace-running-agent.png",
