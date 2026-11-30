@@ -142,14 +142,17 @@ Resources:
             Action: ANONYMIZE
           - Type: AWS_ACCESS_KEY
             Action: BLOCK
+        # Bedrock Guardrail regexes reject lookbehind/lookahead ("Regex pattern is invalid"),
+        # so these are boundary-free and block slightly more broadly. The exact
+        # lookaround-bounded patterns still run in the local L3 scanner (src/engines/guardrails.mjs).
         RegexesConfig:
           - Name: IN_AADHAAR
             Description: 12-digit Indian Aadhaar identifier pattern
-            Pattern: '(?<![0-9A-Za-z])[2-9][0-9]{3}[\s_-]?[0-9]{4}[\s_-]?[0-9]{4}(?![0-9A-Za-z])'
+            Pattern: '[2-9][0-9]{3}[ _-]?[0-9]{4}[ _-]?[0-9]{4}'
             Action: BLOCK
           - Name: IN_PAN
             Description: Indian PAN tax identifier pattern
-            Pattern: '(?<![A-Za-z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Za-z0-9])'
+            Pattern: '[A-Z]{5}[0-9]{4}[A-Z]'
             Action: BLOCK
 
   ZeroTraceGuardrailVersion:
@@ -402,7 +405,7 @@ Resources:
                           }
                         }
                       },
-                      "responses": { "200": { "description": "Verified subject identity" } }
+                      "responses": { "200": { "description": "Verified subject identity", "content": { "application/json": { "schema": { "type": "object" } } } } }
                     }
                   },
                   "/check_retention_status": {
@@ -421,7 +424,7 @@ Resources:
                           }
                         }
                       },
-                      "responses": { "200": { "description": "Retention status" } }
+                      "responses": { "200": { "description": "Retention status", "content": { "application/json": { "schema": { "type": "object" } } } } }
                     }
                   },
                   "/erase_subject_profile": {
@@ -443,7 +446,7 @@ Resources:
                           }
                         }
                       },
-                      "responses": { "200": { "description": "Zero-PII erasure commitment" } }
+                      "responses": { "200": { "description": "Zero-PII erasure commitment", "content": { "application/json": { "schema": { "type": "object" } } } } }
                     }
                   }
                 }
