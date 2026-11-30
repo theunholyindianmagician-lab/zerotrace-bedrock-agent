@@ -213,7 +213,8 @@ Resources:
           LEDGER_TABLE: !Ref ZeroTraceEvidenceLedgerTable
       Code:
         ZipFile: |
-          import crypto from "node:crypto";
+          // CloudFormation ZipFile writes this code as index.js, so it must be CommonJS.
+          const crypto = require("node:crypto");
           const SUBJECTS = new Map([
             ["subj-101", { subjectId: "subj-101", recordVersion: 1, legalHold: false, fraudFreeze: false, taxRetentionActive: false, openDispute: false, unpaidBalanceCents: 0, taxInvoices: [], profileFields: ["fullName", "email", "phone", "aadhaar", "bio"] }],
             ["subj-hold", { subjectId: "subj-hold", recordVersion: 1, legalHold: true, fraudFreeze: false, taxRetentionActive: false, openDispute: false, unpaidBalanceCents: 0, taxInvoices: [], profileFields: ["fullName", "email", "phone", "bio"] }],
@@ -222,10 +223,15 @@ Resources:
           ]);
           const IDEMPOTENCY = new Map();
           let prevHmac = "0".repeat(64);
-          export const handler = async (event) => {
+          exports.handler = async (event) => {
             const apiPath = event?.apiPath || "/check_retention_status";
             const sessionAttrs = event?.sessionAttributes || {};
-            const boundSubjectId = sessionAttrs.subjectId || "subj-101";
+            // Fail closed: the caller's subject must be bound by the invoking application
+            // through sessionState.sessionAttributes.subjectId; never assume a default subject.
+            const boundSubjectId = typeof sessionAttrs.subjectId === "string" ? sessionAttrs.subjectId : "";
+            if (!boundSubjectId) {
+              return formatResp(event, 401, { status: "denied", blockedByLayer: "L1_BEFORE_INVOCATION", reason: "No authenticated subjectId bound in session attributes" });
+            }
             let bodyObj = {};
             try {
               const props = event?.requestBody?.content?.["application/json"]?.properties || [];
