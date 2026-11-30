@@ -397,6 +397,23 @@ Resources:
           const TOOL_NAMES = new Set(TOOLS.map((t) => t.toolSpec.name));
           const textOf = (m) => (m?.content || []).filter((c) => typeof c.text === "string").map((c) => c.text).join("\n").trim();
           const stop = (layer, reason) => ({ status: "hook_stopped", blockedByLayer: layer, reason });
+          // Which Guardrail policies fired, by name and action only. Matched text is dropped
+          // because it can be the very PII the Guardrail blocked.
+          function guardrailFindings(trace) {
+            const out = [];
+            const scan = (stage, assessments) => {
+              for (const a of [].concat(...Object.values(assessments || {}).map((v) => [].concat(v)))) {
+                for (const t of a?.topicPolicy?.topics || []) if (t.action !== "NONE") out.push({ stage, policy: "topic", name: t.name, action: t.action });
+                for (const f of a?.contentPolicy?.filters || []) if (f.action !== "NONE") out.push({ stage, policy: "content", name: f.type, action: f.action });
+                for (const p of a?.sensitiveInformationPolicy?.piiEntities || []) if (p.action !== "NONE") out.push({ stage, policy: "pii", name: p.type, action: p.action });
+                for (const r of a?.sensitiveInformationPolicy?.regexes || []) if (r.action !== "NONE") out.push({ stage, policy: "regex", name: r.name, action: r.action });
+                for (const w of a?.wordPolicy?.customWords || []) if (w.action !== "NONE") out.push({ stage, policy: "word", name: "custom", action: w.action });
+              }
+            };
+            scan("input", trace?.inputAssessment);
+            scan("output", trace?.outputAssessments);
+            return out;
+          }
 
           exports.handler = async (event) => {
             const subjectId = event?.subjectId;
@@ -423,7 +440,7 @@ Resources:
               usage.outputTokens += res.usage?.outputTokens || 0;
               const msg = res.output?.message;
               if (res.stopReason === "guardrail_intervened") {
-                return { status: "blocked", blockedByLayer: "L3_BEDROCK_GUARDRAIL", response: textOf(msg), toolTrace, usage, turns: turn };
+                return { status: "blocked", blockedByLayer: "L3_BEDROCK_GUARDRAIL", response: textOf(msg), guardrailFindings: guardrailFindings(res.trace?.guardrail), toolTrace, usage, turns: turn };
               }
               if (!msg) return { status: "error", reason: "Model returned no message", toolTrace, usage, turns: turn };
               messages.push(msg);
