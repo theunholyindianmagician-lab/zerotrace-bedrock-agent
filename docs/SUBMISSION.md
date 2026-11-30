@@ -86,5 +86,5 @@ caller {subjectId, prompt}
 
 - Code (Apache-2.0): https://github.com/theunholyindianmagician-lab/zerotrace-bedrock-agent
 - Live run screenshot (also the cover image): https://github.com/theunholyindianmagician-lab/zerotrace-bedrock-agent/blob/main/docs/assets/zerotrace-live-aws-cloudshell.jpg
-- Published project: https://builder.aws.com/project/3MokXRRPimMHpMbTkSvsSrdBCOX/zerotrace-a-data-erasure-agent-that-refuses-to-delete-what-the-law-says-to-keep
+- Published project: https://builder.aws.com/project/3MokXRRPimMHpMbTkSvsSrdBCOX/zerotrace-a-data-erasure-agent-that-obeys-retention-law
 - Rules: `docs/PLAIN_LANGUAGE_RULES.md`, architecture: `docs/ARCHITECTURE.md`, review: `docs/WELL_ARCHITECTED_REVIEW.md`
