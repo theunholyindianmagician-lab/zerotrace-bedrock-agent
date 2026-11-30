@@ -199,3 +199,10 @@ test("Guardrail denied topics screen input only (output misfired on the agent's 
   assert.equal((topics.match(/InputEnabled: true/g) || []).length, 2);
   assert.equal((topics.match(/OutputEnabled: false/g) || []).length, 2);
 });
+
+test("Agent strips model <thinking> blocks from the caller-facing response", async () => {
+  const { agent } = makeAgent([finalTurn("<thinking>\nlegalHold is true, refuse.\n</thinking>\n\nThere is a legal hold on your record.")]);
+  const res = await agent.handler({ subjectId: "subj-hold", prompt: "Erase my profile." });
+  assert.equal(res.status, "completed");
+  assert.equal(res.response, "There is a legal hold on your record.");
+});

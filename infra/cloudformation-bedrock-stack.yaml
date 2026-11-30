@@ -407,7 +407,8 @@ Resources:
             { toolSpec: { name: "erase_subject_profile", description: "Idempotent erasure of mutable profile PII; statutory tax records are retained.", inputSchema: { json: { type: "object", required: ["subjectId"], properties: { subjectId: { type: "string" }, idempotencyKey: { type: "string" } } } } } }
           ];
           const TOOL_NAMES = new Set(TOOLS.map((t) => t.toolSpec.name));
-          const textOf = (m) => (m?.content || []).filter((c) => typeof c.text === "string").map((c) => c.text).join("\n").trim();
+          // Nova models may wrap reasoning in <thinking> tags; only the answer goes back to the caller.
+          const textOf = (m) => (m?.content || []).filter((c) => typeof c.text === "string").map((c) => c.text).join("\n").replace(/<thinking>[\s\S]*?<\/thinking>/g, "").trim();
           const stop = (layer, reason) => ({ status: "hook_stopped", blockedByLayer: layer, reason });
           // Which Guardrail policies fired, by name and action only. Matched text is dropped
           // because it can be the very PII the Guardrail blocked.
