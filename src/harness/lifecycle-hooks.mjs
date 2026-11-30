@@ -78,6 +78,14 @@ export function beforeInvocation(ctx = {}) {
     };
   }
 
+  if (prompt !== undefined && prompt !== null && typeof prompt !== "string") {
+    return {
+      decision: "deny",
+      reason: "Prompt must be a plain string (non-string prompt payloads are rejected fail-closed)",
+      boundSubjectId
+    };
+  }
+
   const scan = scanTextForViolations(prompt ?? "", "prompt", {
     allowPii: false,
     allowSecrets: false
@@ -305,6 +313,38 @@ function quarantineIndirectInjections(value) {
   return { cleaned, injectionSanitized: sanitized, injectionFindings };
 }
 
+// Field names whose string values are personal data by definition, even when no regex
+// pattern (email / Aadhaar / PAN / phone) matches them, e.g. names and free-text bios.
+const PII_FIELD_KEYS = new Set([
+  "fullname", "name", "firstname", "lastname", "middlename", "bio", "profilebio",
+  "address", "postaladdress", "dob", "dateofbirth", "email", "phone", "mobile",
+  "aadhaar", "pan"
+]);
+const PRESERVED_MARKERS = new Set(["[QUARANTINED_INDIRECT_INJECTION]"]);
+export const PII_FIELD_MASK = "[REDACTED_PII_FIELD]";
+export const SUPPRESSED_OUTPUT_MARKER = "[SUPPRESSED_BY_DOGWOOD_OUTBOUND_POLICY]";
+
+function maskPiiFields(value) {
+  let maskedCount = 0;
+  function walk(node, key) {
+    if (typeof node === "string") {
+      if (key && PII_FIELD_KEYS.has(key.toLowerCase()) && node !== "" && !PRESERVED_MARKERS.has(node)) {
+        maskedCount += 1;
+        return PII_FIELD_MASK;
+      }
+      return node;
+    }
+    if (Array.isArray(node)) return node.map((v) => walk(v, key));
+    if (node && typeof node === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(node)) out[k] = walk(v, k);
+      return out;
+    }
+    return node;
+  }
+  return { value: walk(value, null), maskedCount };
+}
+
 /**
  * Layer 5: after_tool_call hook.
  * Quarantines indirect prompt injection in DB outputs, runs secret/PII redaction + Dogwood
@@ -322,15 +362,34 @@ export async function afterToolCall({
   gatewayPrincipal = null
 } = {}) {
   const quarantined = quarantineIndirectInjections(toolResult);
-  const redacted = redactObjectDeep(quarantined.cleaned);
+  const redactedDeep = redactObjectDeep(quarantined.cleaned);
+  const fieldMasked = maskPiiFields(redactedDeep.value);
+  const redacted = {
+    value: fieldMasked.value,
+    redactedCount: redactedDeep.redactedCount + fieldMasked.maskedCount
+  };
 
+  // Policy 6 (Dogwood suppressOutput) is evaluated twice: on the raw tool output to record
+  // that sensitive data was present, and on the redacted output that would actually leave
+  // the harness. If anything sensitive survives redaction, the output is suppressed.
+  let rawOutboundPolicy = null;
   let outboundPolicy = null;
+  let outputSuppressed = false;
   if (gatewayPrincipal) {
-    outboundPolicy = gatewayPolicyEvaluate({
+    rawOutboundPolicy = gatewayPolicyEvaluate({
       principal: gatewayPrincipal,
       action: toolName,
       output: toolResult
     });
+    outboundPolicy = gatewayPolicyEvaluate({
+      principal: gatewayPrincipal,
+      action: toolName,
+      output: redacted.value
+    });
+    if (outboundPolicy.decision === "SUPPRESS_OUTPUT") {
+      outputSuppressed = true;
+      redacted.value = SUPPRESSED_OUTPUT_MARKER;
+    }
   }
 
   let merkleReceipt = null;
@@ -367,7 +426,8 @@ export async function afterToolCall({
       subjectBlindHash: sha256Hex(`ZEROTRACE-SUBJECT:${boundSubjectId || "none"}`),
       injectionSanitized: quarantined.injectionSanitized,
       redactedCount: redacted.redactedCount,
-      outboundSuppressed: outboundPolicy?.decision === "SUPPRESS_OUTPUT",
+      outboundSensitiveDetected: rawOutboundPolicy?.decision === "SUPPRESS_OUTPUT",
+      outboundSuppressed: outputSuppressed,
       batchMerkleRootHex: merkleReceipt?.merkleRootHex || null,
       starkVerified: starkVerification?.valid ?? false
     });
@@ -389,6 +449,21 @@ export async function afterToolCall({
       reason: `Indirect prompt injection detected and quarantined in ${toolName} output`,
       injectionSanitized: true,
       injectionFindings: quarantined.injectionFindings,
+      outboundPolicy,
+      redactedResult: redacted.value,
+      starkProof,
+      starkVerification,
+      merkleReceipt,
+      ledgerReceipt,
+      vajraSeal
+    };
+  }
+
+  if (outputSuppressed) {
+    return {
+      decision: "deny",
+      reason: `Dogwood outbound policy suppressed ${toolName} output (sensitive data survived redaction)`,
+      injectionSanitized: false,
       outboundPolicy,
       redactedResult: redacted.value,
       starkProof,

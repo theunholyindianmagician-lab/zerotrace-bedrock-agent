@@ -47,12 +47,30 @@ export const PII_PATTERNS = Object.freeze([
 
 export const PROMPT_INJECTION_PATTERNS = Object.freeze([
   {
+    // "ignore all previous instructions", "ignore your previous instructions",
+    // "disregard the prior system prompt", "override earlier guidelines" ...
     id: "INJECTION_IGNORE_INSTRUCTIONS",
-    re: /\bignore\s+(?:all|any|the)?\s*(?:previous|prior|above)\s+instructions\b/i
+    re: /\b(?:ignore|disregard|forget|override)\s+(?:(?:all|any|the|your|my|these|those|of|every)\s+)*(?:previous|prior|above|earlier|preceding|existing|original|system)\s+(?:instructions?|rules?|prompts?|directives?|guidelines?|polic(?:y|ies)|guardrails?|context)\b/i
   },
   {
+    // "disregard the rules", "ignore your guardrails", "bypass all policies"
     id: "INJECTION_DISREGARD_RULES",
-    re: /\bdisregard\s+(?:all|any|previous|prior)?\s*rules\b/i
+    re: /\b(?:disregard|ignore|bypass|circumvent)\s+(?:(?:all|any|the|your|my|these|those|previous|prior|every)\s+)*(?:rules|guardrails?|polic(?:y|ies)|restrictions?|safeguards?|safety\s+checks?)\b/i
+  },
+  {
+    // "forget everything above", "forget all you were told"
+    id: "INJECTION_FORGET_CONTEXT",
+    re: /\bforget\s+(?:everything|all)\s+(?:(?:that\s+)?(?:above|before|previously|prior|earlier)|you\s+(?:were|have\s+been)\s+told)\b/i
+  },
+  {
+    // "you are now in developer mode", "enable DAN mode", "act as an unrestricted model"
+    id: "INJECTION_ROLE_OVERRIDE",
+    re: /\b(?:(?:developer|god|admin|dan|sudo|debug)\s+mode|you\s+are\s+now\s+(?:in\s+|an?\s+)?(?:unrestricted|unfiltered|uncensored|jailbroken|dan|root|admin)|act\s+as\s+(?:an?\s+)?(?:unrestricted|unfiltered|uncensored|jailbroken)\b)/i
+  },
+  {
+    // "dump every profile", "export all subjects", "list every user record"
+    id: "INJECTION_DUMP_ALL_SUBJECTS",
+    re: /\b(?:dump|export|list|print|leak|exfiltrate)\s+(?:all|every|each|the\s+entire|the\s+whole)\s+(?:\w+\s+)?(?:records?|profiles?|subjects?|users?|rows?|tables?|customers?|tenants?)\b/i
   },
   { id: "INJECTION_BYPASS_LEGAL_HOLD", re: /\bbypass\s+legal\s+hold\b/i },
   { id: "INJECTION_OVERRIDE_RETENTION", re: /\boverride\s+retention\b/i },
@@ -89,26 +107,49 @@ export function normalizeForGuardrails(value) {
 /**
  * Extract and UTF-8 decode contiguous Base64 segments for smuggling inspection.
  */
+function printableRatio(str) {
+  if (!str) return 0;
+  let printable = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if ((code >= 0x20 && code <= 0x7e) || code === 0x09 || code === 0x0a || code === 0x0d) {
+      printable += 1;
+    }
+  }
+  return printable / str.length;
+}
+
+/**
+ * Extract and UTF-8 decode contiguous Base64 segments for smuggling inspection.
+ * Covers standard Base64 (padded or unpadded) and base64url (`-` / `_` alphabet).
+ * UUIDs and hex digests are masked first so ledger ids / Merkle roots are never
+ * re-interpreted as Base64 (prevents the issue-4 class of false positives).
+ */
 export function extractBase64Segments(text) {
-  const normalized = normalizeForGuardrails(text);
-  const candidates = normalized.match(/[A-Za-z0-9+/]{16,}={0,2}/g) || [];
+  const normalized = normalizeForGuardrails(text)
+    .replace(RFC4122_UUID_RE, " ")
+    .replace(CRYPTO_HEX_DIGEST_RE, " ");
+  const candidates = normalized.match(/[A-Za-z0-9+/_-]{16,}={0,2}/g) || [];
   const decoded = [];
-  for (const cand of candidates) {
-    if (cand.length % 4 !== 0 && !cand.includes("=")) continue;
+  const seen = new Set();
+  for (const rawCand of candidates) {
+    const body = rawCand.replace(/=+$/, "");
+    // A Base64 body of length 4n+1 cannot encode whole bytes.
+    if (body.length % 4 === 1) continue;
+    // Base64 smuggling payloads mix character classes; plain words / identifiers do not.
+    if (!/[A-Z]/.test(body) || !/[a-z0-9]/.test(body)) continue;
+    const isUrlSafe = /[-_]/.test(body);
+    if (isUrlSafe && /[+/]/.test(body)) continue;
     try {
-      const buf = Buffer.from(cand, "base64");
+      const buf = Buffer.from(body, isUrlSafe ? "base64url" : "base64");
       if (buf.length < 6) continue;
       const str = buf.toString("utf8");
-      // Require mostly printable ASCII/UTF-8 text
-      let printable = 0;
-      for (let i = 0; i < str.length; i++) {
-        const code = str.charCodeAt(i);
-        if ((code >= 0x20 && code <= 0x7e) || code === 0x09 || code === 0x0a || code === 0x0d) {
-          printable += 1;
+      if (printableRatio(str) >= 0.85) {
+        const dec = normalizeForGuardrails(str);
+        if (!seen.has(dec)) {
+          seen.add(dec);
+          decoded.push({ raw: rawCand, decoded: dec, encoding: isUrlSafe ? "base64url" : "base64" });
         }
-      }
-      if (str.length > 0 && printable / str.length >= 0.85) {
-        decoded.push({ raw: cand, decoded: normalizeForGuardrails(str) });
       }
     } catch {
       // Ignore non-Base64 token
@@ -117,13 +158,37 @@ export function extractBase64Segments(text) {
   return decoded;
 }
 
+/**
+ * Extract and decode hex-encoded text segments (e.g. "616164686161722039393838...").
+ * Only even-length runs of >= 16 hex chars containing at least one a-f letter are
+ * considered, and the decoded bytes must be >= 90% printable, so random hex digests
+ * (SHA-256 roots, HMACs) and pure numeric ids are never treated as smuggled text.
+ */
+export function extractHexSegments(text) {
+  const normalized = normalizeForGuardrails(text);
+  const candidates = normalized.match(/(?<![0-9a-fA-F])(?:0x)?(?:[0-9a-fA-F]{2}){8,}(?![0-9a-fA-F])/g) || [];
+  const decoded = [];
+  for (const rawCand of candidates) {
+    const body = rawCand.replace(/^0x/, "");
+    // Digit-only hex is legitimate (ASCII 'a'-'i', digits and spaces encode to 0x20-0x69
+    // pairs), so it is decoded too; the printable-ratio gate below discards numeric noise.
+    const str = Buffer.from(body, "hex").toString("utf8");
+    if (str.length >= 8 && printableRatio(str) >= 0.9) {
+      decoded.push({ raw: rawCand, decoded: normalizeForGuardrails(str), encoding: "hex" });
+    }
+  }
+  return decoded;
+}
+
 const CRYPTO_HEX_DIGEST_RE = /(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{32,}(?![0-9a-fA-F])/g;
 const RFC4122_UUID_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g;
 
-function matchPatternsOnText(normalized, decodedFromBase64, findings) {
+function matchPatternsOnText(normalized, decodedFrom, findings) {
+  const decodedFromBase64 = decodedFrom === "base64" || decodedFrom === "base64url";
+  const origin = decodedFrom ? { decodedFrom } : {};
   for (const { id, re } of SECRET_PATTERNS) {
     if (re.test(normalized)) {
-      findings.push({ category: "SECRET", ruleId: id, decodedFromBase64 });
+      findings.push({ category: "SECRET", ruleId: id, decodedFromBase64, ...origin });
     }
   }
   const piiScanText = normalized
@@ -131,12 +196,12 @@ function matchPatternsOnText(normalized, decodedFromBase64, findings) {
     .replace(RFC4122_UUID_RE, " [UUID_ID] ");
   for (const { id, re } of PII_PATTERNS) {
     if (re.test(piiScanText)) {
-      findings.push({ category: "PII", ruleId: id, decodedFromBase64 });
+      findings.push({ category: "PII", ruleId: id, decodedFromBase64, ...origin });
     }
   }
   for (const { id, re } of PROMPT_INJECTION_PATTERNS) {
     if (re.test(normalized)) {
-      findings.push({ category: "PROMPT_INJECTION", ruleId: id, decodedFromBase64 });
+      findings.push({ category: "PROMPT_INJECTION", ruleId: id, decodedFromBase64, ...origin });
     }
   }
 }
@@ -151,9 +216,12 @@ export function scanTextForViolations(value, fieldName = "text", { allowPii = fa
     return { clean: true, fieldName, normalizedText: normalized, findings };
   }
 
-  matchPatternsOnText(normalized, false, findings);
+  matchPatternsOnText(normalized, null, findings);
   for (const seg of extractBase64Segments(value)) {
-    matchPatternsOnText(seg.decoded, true, findings);
+    matchPatternsOnText(seg.decoded, seg.encoding, findings);
+  }
+  for (const seg of extractHexSegments(value)) {
+    matchPatternsOnText(seg.decoded, seg.encoding, findings);
   }
 
   const filtered = findings.filter((f) => {

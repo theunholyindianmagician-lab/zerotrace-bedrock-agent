@@ -71,6 +71,73 @@ export class ZeroTraceHarness {
     };
   }
 
+  async _denyAndRecord({ layer, reason, ruleId = null, errorCode = null, boundSubjectId, sessionId, traceSpans }) {
+    await this.ledger.append({
+      eventType: "receipt",
+      kind: "risk",
+      actor: "runtime",
+      layer,
+      outcome: "denied",
+      ...(ruleId ? { ruleId } : {}),
+      subjectBlindHash: sha256Hex(`ZEROTRACE-SUBJECT:${boundSubjectId || "unknown"}`)
+    });
+    const merkleRoot = this.ledger.getMerkleRoot();
+    afterInvocation({ sessionId, status: "denied", blockedByLayer: layer, merkleRoot, traceSpans });
+    return {
+      status: "denied",
+      response: reason,
+      blockedByLayer: layer,
+      ruleId,
+      errorCode,
+      idempotentReplay: false,
+      traceSpans,
+      receipt: null,
+      starkProof: null,
+      merkleRoot,
+      vajraSeal: null
+    };
+  }
+
+  /**
+   * L4 approve_escalation: reachable only after Gateway Policy 4 has confirmed an
+   * MFA-verified privacy_officer OAuth principal. The approval is written to the ledger
+   * as a human state transition for exactly one still-"proposed" escalation that belongs
+   * to the targeted subject; anything else is rejected.
+   */
+  async _approveEscalation({ stepArgs, targetSubjectId, authContext }) {
+    if (authContext?.role !== "privacy_officer" || String(authContext?.mfa_verified) !== "true") {
+      throw new Error("approve_escalation requires an MFA-verified privacy_officer principal");
+    }
+    const entryId = stepArgs.escalationEntryId ?? stepArgs.entryId;
+    if (typeof entryId !== "string" || !entryId.trim()) {
+      throw new Error("approve_escalation requires args.escalationEntryId");
+    }
+    const idx = this.ledger.records.findIndex((r) => r.entryId === entryId);
+    const payload = idx >= 0 ? this.ledger.payloads[idx] : null;
+    if (!payload || payload.eventType !== "evidence" || payload.metadata?.state !== "proposed") {
+      throw new Error(`No proposed escalation exists with id ${entryId}`);
+    }
+    if (String(payload.subjectId) !== String(targetSubjectId)) {
+      throw new Error("Escalation does not belong to the targeted subject");
+    }
+    const currentState = this.ledger.resolvedStates()[entryId];
+    if (currentState !== "proposed") {
+      throw new Error(`Escalation ${entryId} is already ${currentState}`);
+    }
+    const approval = await this.ledger.appendStateChange({
+      eventType: "approval",
+      actor: "human",
+      targetId: entryId,
+      note: "Approved by MFA-verified privacy officer via Gateway Policy 4"
+    });
+    return {
+      approved: true,
+      escalationEntryId: entryId,
+      approvalEntryId: approval.entryId,
+      state: approval.state
+    };
+  }
+
   async invoke({
     subjectId,
     authContext,
@@ -168,11 +235,31 @@ export class ZeroTraceHarness {
     let anyIdempotentReplay = false;
 
     for (const step of plan) {
+      if (
+        !step ||
+        typeof step !== "object" ||
+        typeof step.action !== "string" ||
+        !/^[A-Za-z0-9_]{1,128}$/.test(step.action) ||
+        (step.args !== undefined && (step.args === null || typeof step.args !== "object" || Array.isArray(step.args)))
+      ) {
+        return this._denyAndRecord({
+          layer: "L2_GATEWAY_POLICY",
+          reason: "Malformed tool plan step rejected (action must be an identifier string, args a plain object)",
+          ruleId: "zerotrace-reject-malformed-plan-step",
+          boundSubjectId,
+          sessionId,
+          traceSpans
+        });
+      }
       const actionName = step.action.startsWith("ZeroTraceTarget___")
         ? step.action
         : `ZeroTraceTarget___${step.action}`;
       const shortTool = actionName.replace(/^ZeroTraceTarget___/, "");
       const stepArgs = { ...(step.args || {}) };
+      const targetSubjectId =
+        authContext.role === "privacy_officer" && stepArgs.subjectId
+          ? String(stepArgs.subjectId)
+          : boundSubjectId;
 
       // ---------------------------------------------------------------------
       // LAYER 2: Amazon Bedrock AgentCore Gateway (Cedar + Dogwood)
@@ -184,6 +271,7 @@ export class ZeroTraceHarness {
         resource: this.gatewayArn,
         input: {
           ...stepArgs,
+          subjectId: stepArgs.subjectId ?? targetSubjectId,
           messages: [{ role: "user", content: String(prompt || "") }],
           reason: step.reason || "Subject erasure compliance request"
         },
@@ -197,13 +285,6 @@ export class ZeroTraceHarness {
         decision: gwDecision.decision,
         ruleId: gwDecision.ruleId || null,
         durationUs: Math.round((performance.now() - tL2) * 1000)
-      });
-
-      this.gatewaySessionHistory.push({
-        sessionId,
-        action: actionName,
-        eventType: "AgentCore::Policy::TemporalEvent::request",
-        timestampMs: nowMs
       });
 
       if (gwDecision.decision === "DENY") {
@@ -293,11 +374,8 @@ export class ZeroTraceHarness {
       let toolResult;
       let stepReceipts = [];
       let stepIdempotentReplay = false;
-      const targetSubjectId =
-        authContext.role === "privacy_officer" && stepArgs.subjectId
-          ? String(stepArgs.subjectId)
-          : boundSubjectId;
 
+      try {
       if (shortTool === "verify_subject_identity") {
         toolResult = this.store.verifyIdentity(targetSubjectId, boundSubjectId, authContext.role);
       } else if (shortTool === "check_retention_status") {
@@ -322,8 +400,26 @@ export class ZeroTraceHarness {
           actionType: "erasure_override",
           reason: "Escalated for human privacy officer review"
         });
+      } else if (shortTool === "approve_escalation") {
+        toolResult = await this._approveEscalation({ stepArgs, targetSubjectId, authContext });
       } else {
         throw new Error(`Unsupported ZeroTrace tool: ${shortTool}`);
+      }
+      } catch (err) {
+        traceSpans.push({
+          layer: "L4_SCOPED_STORAGE",
+          tool: shortTool,
+          decision: "deny",
+          durationUs: Math.round((performance.now() - tL4) * 1000)
+        });
+        return this._denyAndRecord({
+          layer: "L4_SCOPED_STORAGE",
+          reason: `Scoped storage rejected ${shortTool}: ${err?.message || String(err)}`,
+          errorCode: err?.code || err?.name || "ToolExecutionError",
+          boundSubjectId,
+          sessionId,
+          traceSpans
+        });
       }
       traceSpans.push({
         layer: "L4_SCOPED_STORAGE",
@@ -374,6 +470,17 @@ export class ZeroTraceHarness {
           vajraSeal: lastVajraSeal
         };
       }
+
+      // Dogwood temporal history: only tool calls that passed L2-L5 are recorded, bound
+      // to the subject they actually acted on (Policy 7 identity-before-erasure).
+      this.gatewaySessionHistory.push({
+        sessionId,
+        action: actionName,
+        subjectId: targetSubjectId,
+        outcome: "succeeded",
+        eventType: "AgentCore::Policy::TemporalEvent::request",
+        timestampMs: nowMs
+      });
     }
 
     const merkleRoot = this.ledger.getMerkleRoot();

@@ -189,13 +189,20 @@ export function gatewayPolicyEvaluate({
     const recentInSession = (sessionHistory || []).filter(
       (ev) => ev && ev.sessionId === sessionId && nowMs - ev.timestampMs <= window15mMs
     );
+    // The verification must have SUCCEEDED (harness records history only after L3-L5
+    // pass) and must be for the same subject this erase targets. A verify attempt for
+    // another subject, or one that was denied downstream, never unlocks an erase.
+    const eraseTargetSubjectId = String(input?.subjectId ?? principalSubjectId ?? "");
     const hasVerifiedIdentity = recentInSession.some(
       (ev) =>
         ev.action === "ZeroTraceTarget___verify_subject_identity" &&
-        ev.eventType === "AgentCore::Policy::TemporalEvent::request"
+        ev.eventType === "AgentCore::Policy::TemporalEvent::request" &&
+        ev.outcome === "succeeded" &&
+        eraseTargetSubjectId !== "" &&
+        String(ev.subjectId ?? "") === eraseTargetSubjectId
     );
     const eraseCount = recentInSession.filter(
-      (ev) => ev.action === "ZeroTraceTarget___erase_subject_profile"
+      (ev) => ev.action === "ZeroTraceTarget___erase_subject_profile" && ev.outcome === "succeeded"
     ).length;
 
     if (!hasVerifiedIdentity || eraseCount >= 5) {
